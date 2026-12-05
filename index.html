@@ -368,6 +368,10 @@ let state = {
   movLoteVertente: 'acessorio',
   equipes: [],
   cores: [],
+  saudeItens: [],
+  saudeFech: [],
+  saudeErro: null,
+  fechMes: '',
   movLoteCor: '',
   movLoteValorKg: '',
   config: { custoFixo: null, mediaFaturada: null, precoSucata: null },
@@ -539,7 +543,7 @@ async function fetchAll(table, mapper){
 }
 
 async function loadAll(){
-  const [p0,o,f,m,pe,ft,eq,cfg,cores] = await Promise.all([
+  const [p0,o,f,m,pe,ft,eq,cfg,cores,sItens,sFech] = await Promise.all([
     fetchAll('produtos', rowToProduto),
     fetchAll('obras', rowToObra),
     fetchAll('fornecedores', rowToFornecedor),
@@ -548,10 +552,12 @@ async function loadAll(){
     fetchFat(),
     fetchAll('equipes', rowToEquipe),
     fetchConfig(),
-    fetchCores()
+    fetchCores(),
+    fetchSaudeItens(),
+    fetchSaudeFech()
   ]);
   const p = p0.filter(x=>x.id!==ALU_OBRA_ID);
-  state.produtos = p; state.obras = o; state.fornecedores = f; state.movimentacoes = m; state.pedidos = pe; state.fat = ft; state.equipes = eq; state.config = cfg; state.cores = cores;
+  state.produtos = p; state.obras = o; state.fornecedores = f; state.movimentacoes = m; state.pedidos = pe; state.fat = ft; state.equipes = eq; state.config = cfg; state.cores = cores; state.saudeItens = sItens; state.saudeFech = sFech;
   state.precisaImportar = (p.length===0 && o.length===0);
   state.loaded = true;
   render();
@@ -1142,6 +1148,17 @@ async function fetchFat(){
 function fatVazio(obraId){
   return { obraId, matAlu:false, matAluMes:'', matVid:false, matVidMes:'', matAce:false, matAceMes:'',
     prodCmMes:'', prodEtapas:[], instRetMes:'', instEtapas:[] };
+}
+// Obra (e seus aditivos) com 100% faturado = Finalizada automaticamente; o status manual "Finalizada" do pedido continua valendo.
+function fatCompleta(obraId){
+  if(!obraId) return false;
+  const ids = idsGrupo(obraId);
+  return ids.length>0 && ids.every(id=> fatCalc(fatDaObra(id), pedidoDaObra(id)).total >= 100 - 1e-9);
+}
+function statusEfetivo(ped, obraId){
+  if(!ped) return null;
+  if(ped.status==='Finalizada') return 'Finalizada';
+  return fatCompleta(obraId || ped.obraId) ? 'Finalizada' : ped.status;
 }
 function fatDaObra(obraId){ return state.fat.find(f=>f.obraId===obraId) || fatVazio(obraId); }
 function fatSomaEtapas(arr){ return Math.round((arr||[]).reduce((s,e)=> s + (Number(e.pct)||0), 0)*100)/100; }
@@ -1846,12 +1863,13 @@ function renderObras(){
     const dif = (ped && sis) ? deltaPct(sis, real) : null;
     const margem = (venda && real!==null) ? (venda - real)/venda*100 : null;
     const fat = fatCalc(fatDaObra(o.id), ped).total;
-    const aberta = !!ped && ped.status!=='Finalizada';
+    const statusE = statusEfetivo(ped, o.id);
+    const aberta = !!ped && statusE!=='Finalizada';
     const semKg = aberta && !(ped.abkg>0);
     const semM2 = aberta && ped.cvsis>0 && !(ped.vidm2>0);
     const semCusto = aberta && !(ped.cmvsis>0);
     const kgB = ped && ped.abkg!=null ? ped.abkg : null, kgL = ped && ped.alkg!=null ? ped.alkg : null, m2v = ped && ped.vidm2!=null ? ped.vidm2 : null;
-    return { obra:o, ped, venda, semKg, semM2, semCusto, kgB, kgL, m2v, sis, real, dif, margem, fat, lancado:custoObra(o.id), n:itensObra(o.id).length, semPedido:!pedidoDaObra(o.id) };
+    return { obra:o, ped, statusE, venda, semKg, semM2, semCusto, kgB, kgL, m2v, sis, real, dif, margem, fat, lancado:custoObra(o.id), n:itensObra(o.id).length, semPedido:!pedidoDaObra(o.id) };
   });
   if(busca){
     rows = rows.filter(r=> r.obra.n.toLowerCase().includes(busca) || pedidosTexto(r.obra).toLowerCase().includes(busca));
@@ -1860,7 +1878,7 @@ function renderObras(){
   const cont = {
     todas: rows.length,
     andamento: rows.filter(r=>r.ped && r.ped.status==='Em andamento').length,
-    finalizada: rows.filter(r=>r.ped && r.ped.status==='Finalizada').length,
+    finalizada: rows.filter(r=>r.statusE==='Finalizada').length,
     estourou: rows.filter(r=>r.dif!==null && r.dif>10).length,
     sem_pedido: rows.filter(r=>r.semPedido).length,
     sem_kg: rows.filter(r=>r.semKg).length,
@@ -1868,7 +1886,7 @@ function renderObras(){
     sem_custo: rows.filter(r=>r.semCusto).length
   };
   if(filtro==='andamento') rows = rows.filter(r=>r.ped && r.ped.status==='Em andamento');
-  if(filtro==='finalizada') rows = rows.filter(r=>r.ped && r.ped.status==='Finalizada');
+  if(filtro==='finalizada') rows = rows.filter(r=>r.statusE==='Finalizada');
   if(filtro==='estourou') rows = rows.filter(r=>r.dif!==null && r.dif>10);
   if(filtro==='sem_pedido') rows = rows.filter(r=>r.semPedido);
   if(filtro==='sem_kg') rows = rows.filter(r=>r.semKg);
@@ -1918,7 +1936,7 @@ function renderObras(){
           ${state.modoSelecaoObras ? `<td><input type="checkbox" data-select-obra="${r.obra.id}" ${marcada?'checked':''} ${podeExcluir?'':'disabled'} style="pointer-events:none;"></td>` : ''}
           <td><b>${esc(r.obra.n)}</b>${aditivosDe(r.obra.id).length ? ' <span class="badge neutral" style="font-size:9.5px;">com aditivo</span>' : ''}${r.semPedido ? ' <span class="badge warn" style="font-size:9.5px;" title="Esta obra não tem pedido no Comparativo — falta criar o pedido">sem pedido</span>' : ''}
             <div style="color:var(--ink-soft);font-size:11.5px;">${r.obra.pedido ? 'Pedido ' + esc(pedidosTexto(r.obra)) : 'sem nº de pedido'}${state.modoSelecaoObras && !podeExcluir ? ' <span style="color:var(--amber);">— tem movimentação, não pode excluir</span>' : ''}</div></td>
-          <td>${r.ped ? `<span class="badge ${r.ped.status==='Finalizada'?'neutral':'ok'}">${esc(r.ped.status)}</span>` : '—'}</td>
+          <td>${r.ped ? `<span class="badge ${r.statusE==='Finalizada'?'neutral':'ok'}">${esc(r.statusE)}</span>` : '—'}</td>
           <td class="num">${r.venda!==null ? fmtMoney(r.venda) : '<span class="badge warn" style="font-size:9.5px;">sem valor</span>'}</td>
           <td class="num">${r.semKg ? '<span class="badge warn" style="font-size:9.5px;">sem kg</span>' : (r.kgB!==null ? fmtNum(r.kgB) : '—')}</td><td class="num">${r.kgL!==null ? fmtNum(r.kgL) : '—'}</td><td class="num">${r.semM2 ? '<span class="badge warn" style="font-size:9.5px;">sem m²</span>' : (r.m2v!==null ? fmtNum(r.m2v) : '—')}</td>
           <td class="num">${fmtNum(r.fat)}%</td>
@@ -2179,8 +2197,8 @@ function badgeDeltaPeso(sist, real){
 
 function renderComparativo(){
   let list = pedidosVisao();
-  if(state.compFiltro==='andamento') list = list.filter(p=>p.status==='Em andamento');
-  if(state.compFiltro==='finalizada') list = list.filter(p=>p.status==='Finalizada');
+  if(state.compFiltro==='andamento') list = list.filter(p=>statusEfetivo(p)==='Em andamento');
+  if(state.compFiltro==='finalizada') list = list.filter(p=>statusEfetivo(p)==='Finalizada');
   if(state.compFiltro==='vinculados') list = list.filter(p=>p.obraId);
   if(state.compFiltro==='sem_vinculo') list = list.filter(p=>!p.obraId);
   if(state.compFiltro==='estourou') list = list.filter(p=>{
@@ -2238,7 +2256,7 @@ function renderComparativo(){
         <tr ${state.modoSelecaoPedidos ? (podeExcluir ? `data-toggle-pedido="${p.id}" style="cursor:pointer;${marcado?'background:#faf8f3;':''}"` : `style="opacity:.55;"`) : `data-pedido="${p.id}" style="cursor:pointer;"`}>
           ${state.modoSelecaoPedidos ? `<td><input type="checkbox" ${marcado?'checked':''} ${podeExcluir?'':'disabled'} style="pointer-events:none;"></td>` : ''}
           <td><b>${esc(p.ped)}</b></td>
-          <td><span class="badge ${p.status==='Finalizada'?'neutral':'ok'}">${p.status}</span></td>
+          <td><span class="badge ${statusEfetivo(p)==='Finalizada'?'neutral':'ok'}">${statusEfetivo(p)}</span></td>
           <td>${obra ? esc(obra.n) + (p.autoVinculo ? ' <span class="badge neutral" style="font-size:9.5px;">sugerido</span>' : '') : '<span style="color:var(--ink-soft);">não vinculado</span>'}</td>
           <td class="num">${fmtMoney(p.cmvsis)}</td>
           <td class="num">${fmtMoney(real)}</td>
@@ -2940,13 +2958,13 @@ async function excluirEquipe(id){
 
 /* ================= SAÚDE FINANCEIRA ================= */
 async function fetchConfig(){
-  const vazio = { custoFixo: null, mediaFaturada: null, precoSucata: null };
+  const vazio = { custoFixo: null, mediaFaturada: null, precoSucata: null, periodoMeses: null };
   try{
     const { data, error } = await sbClient.from('configuracoes').select('*');
     if(error){ console.warn('configuracoes:', error.message); state.configErro = error.message; return vazio; }
     state.configErro = null;
     const g = k => { const r = data.find(x=>x.chave===k); return r && r.valor!==null ? Number(r.valor) : null; };
-    return { custoFixo: g('custo_fixo'), mediaFaturada: g('media_faturada'), precoSucata: g('preco_sucata') };
+    return { custoFixo: g('custo_fixo'), mediaFaturada: g('media_faturada'), precoSucata: g('preco_sucata'), periodoMeses: g('periodo_meses') };
   }catch(e){ state.configErro = String(e.message||e); return vazio; }
 }
 async function salvarConfig(chave, texto){
@@ -2958,8 +2976,130 @@ async function salvarConfig(chave, texto){
   const { error } = await sbClient.from('configuracoes').upsert([{ chave, valor: v }]);
   state.saving = false; updateSaveIndicator();
   if(error){ showToast('Erro ao salvar: ' + error.message + ' (rode o SQL add_saude_financeira.sql)', 'error'); return; }
-  if(chave==='custo_fixo') state.config.custoFixo = v; else if(chave==='preco_sucata') state.config.precoSucata = v; else state.config.mediaFaturada = v;
+  if(chave==='custo_fixo') state.config.custoFixo = v; else if(chave==='preco_sucata') state.config.precoSucata = v; else if(chave==='periodo_meses') state.config.periodoMeses = v; else state.config.mediaFaturada = v;
   render();
+}
+const SAUDE_GRUPOS = [
+  { id:'caixa',    titulo:'Caixa hoje',          dica:'Saldo das contas, cheques e dinheiro', fixo:true },
+  { id:'receber',  titulo:'A receber',           dica:'Recebíveis e pedidos que ainda vão pagar', fixo:true },
+  { id:'estoque',  titulo:'Estoque (manual)',    dica:'Estoque que não está no sistema (ex.: padronizado)', fixo:true },
+  { id:'carlos',   titulo:'Dívida Carlos',       dica:'Retiradas que voltam para o caixa da fábrica', fixo:true },
+  { id:'indireto', titulo:'Dívidas e créditos',  dica:'Débito abate o lucro; crédito soma', fixo:false }
+];
+async function fetchSaudeItens(){
+  try{
+    const { data, error } = await sbClient.from('saude_itens').select('*').order('id');
+    if(error){ state.saudeErro = error.message; return []; }
+    state.saudeErro = null;
+    return data.map(r=>({ id:r.id, nome:r.nome, grupo:r.grupo, tipo:r.tipo, valor: r.valor===null||r.valor===undefined ? null : Number(r.valor) }));
+  }catch(e){ state.saudeErro = String(e.message||e); return []; }
+}
+async function fetchSaudeFech(){
+  try{
+    const { data, error } = await sbClient.from('saude_fechamentos').select('*').order('mes');
+    if(error){ return []; }
+    return data.map(r=>({ mes:r.mes, dados:r.dados||{}, salvoEm:r.salvo_em }));
+  }catch(e){ return []; }
+}
+function numSaude(t){ const s = String(t).trim().replace(',','.'); return s==='' ? null : parseFloat(s); }
+async function adicionarSaudeItem(grupo){
+  if(!souAdmin()) return;
+  const el = document.getElementById('si-novo-'+grupo);
+  const nome = el ? el.value.trim() : '';
+  if(!nome){ showToast('Digite o nome da linha.', 'error'); return; }
+  const g = SAUDE_GRUPOS.find(x=>x.id===grupo);
+  const tipo = g && g.fixo ? 'credito' : 'debito';
+  const { data, error } = await sbClient.from('saude_itens').insert([{ nome, grupo, tipo, valor: null }]).select();
+  if(error){ showToast('Erro ao salvar: ' + error.message + ' (rode o SQL add_saude_balanco.sql)', 'error'); return; }
+  const r = data[0];
+  state.saudeItens.push({ id:r.id, nome:r.nome, grupo:r.grupo, tipo:r.tipo, valor:null });
+  render();
+  const v = document.getElementById('si-v-'+r.id); if(v) v.focus();
+}
+async function atualizarSaudeItem(id, campo, texto){
+  if(!souAdmin()) return;
+  const it = state.saudeItens.find(x=>x.id===id); if(!it) return;
+  let patch = {};
+  if(campo==='valor'){
+    const v = numSaude(texto);
+    if(v!==null && isNaN(v)){ showToast('Número inválido.', 'error'); render(); return; }
+    it.valor = v; patch = { valor: v };
+  } else if(campo==='nome'){
+    const n = String(texto).trim(); if(!n){ render(); return; }
+    it.nome = n; patch = { nome: n };
+  } else if(campo==='tipo'){
+    it.tipo = texto==='credito' ? 'credito' : 'debito'; patch = { tipo: it.tipo };
+  }
+  // atualiza a tela já (mantendo o foco no próximo campo se foi Tab) e grava em seguida
+  setTimeout(()=>{ const ae = document.activeElement; const aid = ae && ae.id; render(); if(aid){ const e2 = document.getElementById(aid); if(e2){ e2.focus(); if(e2.select) try{ e2.select(); }catch(_){} } } }, 0);
+  state.saving = true; updateSaveIndicator();
+  const { error } = await sbClient.from('saude_itens').update(patch).eq('id', id);
+  state.saving = false; updateSaveIndicator();
+  if(error) showToast('Erro ao salvar: ' + error.message, 'error');
+}
+async function excluirSaudeItem(id){
+  if(!souAdmin()) return;
+  const it = state.saudeItens.find(x=>x.id===id); if(!it) return;
+  if(!confirm(`Excluir a linha "${it.nome}"?`)) return;
+  const { error } = await sbClient.from('saude_itens').delete().eq('id', id);
+  if(error){ showToast('Erro ao excluir: ' + error.message, 'error'); return; }
+  state.saudeItens = state.saudeItens.filter(x=>x.id!==id); render();
+}
+// Todos os números da aba, num lugar só (a tela e o "Salvar fechamento" usam o mesmo cálculo).
+function saudeCalculo(){
+  const R = saudeFinanceira();
+  const cfg = state.config || {};
+  const ultimo = [...state.movimentacoes].filter(m=>!m.cancelado && m.precoSucata>0).sort((a,b)=>new Date(b.data)-new Date(a.data))[0];
+  const sucataSugerida = ultimo ? ultimo.precoSucata : null;
+  const precoSucata = cfg.precoSucata ?? sucataSugerida;
+  const creditoSucata = (precoSucata && R.sucataKg>0) ? R.sucataKg * precoSucata : 0;
+  const aluLiquido = R.alu - creditoSucata;
+  R.materialLiquido = aluLiquido + R.vid + R.ace;
+  const fixo = cfg.custoFixo, media = cfg.mediaFaturada;
+  const meses = (media && media>0) ? R.aFaturar / media : null;
+  const fixoPeriodo = (meses!==null && fixo!==null) ? meses * fixo : null;
+  const itens = state.saudeItens || [];
+  const soma = g => itens.filter(i=>i.grupo===g).reduce((s,i)=>s+(i.valor||0),0);
+  const cx = soma('caixa'), receber = soma('receber'), estoqueMan = soma('estoque'), carlos = soma('carlos');
+  const estoqueSis = (state.produtos||[]).reduce((s,p)=> s + Math.max(0, Number(p.q)||0) * (Number(p.p)||0), 0);
+  const indDeb = itens.filter(i=>i.grupo==='indireto' && i.tipo==='debito').reduce((s,i)=>s+(i.valor||0),0);
+  const indCred = itens.filter(i=>i.grupo==='indireto' && i.tipo==='credito').reduce((s,i)=>s+(i.valor||0),0);
+  const saldoSemCarlos = cx + receber + estoqueSis + estoqueMan;
+  const saldo = saldoSemCarlos + carlos;
+  const indiretos = fixoPeriodo!==null ? fixoPeriodo + indDeb - indCred : null;
+  const periodo = cfg.periodoMeses>0 ? cfg.periodoMeses : 12;
+  const lucro = indiretos!==null ? saldo - R.materialLiquido - indiretos : null;
+  const lucroSemCarlos = lucro!==null ? lucro - carlos : null;
+  const lucroMes = lucro!==null ? lucro / periodo : null;
+  const B = { cx, receber, estoqueMan, estoqueSis, carlos, indDeb, indCred, saldoSemCarlos, saldo, indiretos, periodo, lucro, lucroSemCarlos, lucroMes, cxReceber: cx + receber };
+  return { R, cfg, sucataSugerida, precoSucata, creditoSucata, aluLiquido, fixo, media, meses, fixoPeriodo, B };
+}
+function mesTxt(m){ const n=['jan','fev','mar','abr','mai','jun','jul','ago','set','out','nov','dez']; const [a,mm]=String(m).split('-'); return (n[Number(mm)-1]||mm)+'/'+a; }
+function dadosFechamentoAtual(){
+  const S = saudeCalculo(), B = S.B, R = S.R;
+  return { caixa:B.cx, receber:B.receber, cxReceber:B.cxReceber, estoque:B.estoqueSis+B.estoqueMan, carlos:B.carlos, saldo:B.saldo,
+    material:R.materialLiquido, aFaturar:R.aFaturar, indiretos:B.indiretos, lucro:B.lucro, lucroSemCarlos:B.lucroSemCarlos, lucroMes:B.lucroMes,
+    meses:S.meses, media:S.media, fixo:S.fixo };
+}
+async function salvarFechamento(){
+  if(!souAdmin()) return;
+  const mes = state.fechMes || todayISO().slice(0,7);
+  if(state.saudeFech.some(x=>x.mes===mes) && !confirm(`Já existe um fechamento de ${mesTxt(mes)}. Substituir pelos números de agora?`)) return;
+  const dados = dadosFechamentoAtual();
+  state.saving = true; updateSaveIndicator();
+  const { error } = await sbClient.from('saude_fechamentos').upsert([{ mes, dados, salvo_em: new Date().toISOString() }]);
+  state.saving = false; updateSaveIndicator();
+  if(error){ showToast('Erro ao salvar: ' + error.message + ' (rode o SQL add_saude_balanco.sql)', 'error'); return; }
+  state.saudeFech = state.saudeFech.filter(x=>x.mes!==mes).concat([{ mes, dados, salvoEm:new Date().toISOString() }]).sort((a,b)=>a.mes.localeCompare(b.mes));
+  showToast('Fechamento de ' + mesTxt(mes) + ' salvo.');
+  render();
+}
+async function excluirFechamento(mes){
+  if(!souAdmin()) return;
+  if(!confirm(`Excluir o fechamento de ${mesTxt(mes)}?`)) return;
+  const { error } = await sbClient.from('saude_fechamentos').delete().eq('mes', mes);
+  if(error){ showToast('Erro ao excluir: ' + error.message, 'error'); return; }
+  state.saudeFech = state.saudeFech.filter(x=>x.mes!==mes); render();
 }
 // O que ainda falta faturar e o material que ainda falta gastar, de todas as obras com menos de 100% faturado.
 function saudeFinanceira(){
@@ -2996,19 +3136,8 @@ function saudeFinanceira(){
   return R;
 }
 function renderSaude(){
-  const R = saudeFinanceira();
-  const cfg = state.config || {};
-  // valor da sucata: o que você preencher; se vazio, sugere o do último lançamento de alumínio com sucata
-  const ultimo = [...state.movimentacoes].filter(m=>!m.cancelado && m.precoSucata>0).sort((a,b)=>new Date(b.data)-new Date(a.data))[0];
-  const sucataSugerida = ultimo ? ultimo.precoSucata : null;
-  const precoSucata = cfg.precoSucata ?? sucataSugerida;
-  const creditoSucata = (precoSucata && R.sucataKg>0) ? R.sucataKg * precoSucata : 0;
-  const aluLiquido = R.alu - creditoSucata;
-  R.materialLiquido = aluLiquido + R.vid + R.ace;
-  const fixo = cfg.custoFixo, media = cfg.mediaFaturada;
-  const meses = (media && media>0) ? R.aFaturar / media : null;
-  const fixoPeriodo = (meses!==null && fixo!==null) ? meses * fixo : null;
-  const resultado = fixoPeriodo!==null ? R.aFaturar - R.materialLiquido - fixoPeriodo : null;
+  const S = saudeCalculo();
+  const { R, cfg, sucataSugerida, precoSucata, creditoSucata, aluLiquido, fixo, media, meses, fixoPeriodo, B } = S;
   const cor = { mat:'#3d6f8f', fat:'#3f7d52', tempo:'#c8792a' };
   const caixa = (titulo, valor, linhas, cr)=>`
     <div class="card" style="border-top:3px solid ${cr||'#3d4451'};">
@@ -3054,11 +3183,97 @@ function renderSaude(){
       ${caixa('Meses para terminar tudo', `${fmtNum(meses)} meses`, [`${fmtMoney(R.aFaturar)} ÷ ${fmtMoney(media)} por mês`], cor.tempo)}
       ${fixoPeriodo===null ? caixa('Custo fixo até terminar', '—', ['preencha o custo fixo mensal'], cor.tempo) : caixa('Custo fixo até terminar', fmtMoney(fixoPeriodo), [`${fmtNum(meses)} meses × ${fmtMoney(fixo)}`], cor.tempo)}
     </div>
-    ${resultado!==null ? `
-    <div class="hint" style="margin-top:10px;line-height:1.7;">
-      <b>Resultado projetado do que ainda falta</b> (estimativa): ${fmtMoney(R.aFaturar)} a faturar − ${fmtMoney(R.materialLiquido)} de material (já com o crédito da sucata) − ${fmtMoney(fixoPeriodo)} de custo fixo = <b style="color:${resultado>=0?'var(--green)':'#a13c3c'};">${fmtMoney(resultado)}</b>.
-      Não inclui outros custos (como mão de obra que não esteja no custo fixo).</div>` : ''}`}
+`}
   </div>
+
+  <div class="section-head" style="margin-top:22px;"><h2>4. Balanço: o que tenho e o que vou receber</h2></div>
+  ${state.saudeErro ? `<div class="hint" style="background:#f3dede;color:#a13c3c;padding:10px 12px;border-radius:3px;margin-bottom:14px;">
+    Para usar o balanço e o fechamento mensal, rode o arquivo <b>add_saude_balanco.sql</b> no Supabase e recarregue a página (${esc(state.saudeErro)}).</div>` : ''}
+  <div class="hint" style="margin-bottom:10px;">Preencha à mão, uma vez por mês. Pode adicionar, renomear e excluir linhas. O estoque do sistema é calculado sozinho.</div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:12px;margin-bottom:10px;">
+    ${SAUDE_GRUPOS.map(g=>{
+      const its = state.saudeItens.filter(i=>i.grupo===g.id);
+      const tot = its.reduce((s,i)=> s + (g.fixo ? (i.valor||0) : (i.tipo==='debito' ? -(i.valor||0) : (i.valor||0))), 0);
+      return `<div class="form-card" style="padding:12px 14px;">
+        <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;"><b>${g.titulo}</b><b>${fmtMoney(tot)}</b></div>
+        <div class="hint" style="margin:2px 0 8px;">${g.dica}</div>
+        ${g.id==='estoque' ? `<div style="display:flex;justify-content:space-between;font-size:12.5px;padding:6px 0;border-bottom:1px solid var(--line,#e6e2d8);"><span>Estoque do sistema (produtos × preço)</span><b>${fmtMoney(B.estoqueSis)}</b></div>` : ''}
+        <table style="width:100%;"><tbody>
+        ${its.map(i=>`<tr>
+          <td><input type="text" id="si-n-${i.id}" data-si-nome="${i.id}" value="${esc(i.nome)}" style="width:100%;"></td>
+          ${g.fixo ? '' : `<td style="width:92px;"><select id="si-t-${i.id}" data-si-tipo="${i.id}"><option value="debito" ${i.tipo==='debito'?'selected':''}>Débito</option><option value="credito" ${i.tipo==='credito'?'selected':''}>Crédito</option></select></td>`}
+          <td style="width:130px;"><input type="number" step="0.01" id="si-v-${i.id}" data-si-valor="${i.id}" value="${i.valor ?? ''}" placeholder="0,00" style="width:100%;text-align:right;"></td>
+          <td style="width:34px;"><button class="secondary small" data-si-del="${i.id}" title="Excluir linha">×</button></td></tr>`).join('')}
+        </tbody></table>
+        <div style="display:flex;gap:6px;margin-top:8px;">
+          <input type="text" id="si-novo-${g.id}" placeholder="Nova linha…" style="flex:1;">
+          <button class="secondary small" data-si-add="${g.id}">+ Adicionar</button>
+        </div>
+      </div>`; }).join('')}
+  </div>
+  <div class="grid-cards" style="margin-bottom:8px;">
+    ${caixa('Venda a faturar (sistema)', fmtMoney(R.aFaturar), ['o que falta <b>faturar</b>', 'referência: <b>não soma</b> com os recebíveis'], cor.fat)}
+    ${caixa('A receber (você preenche)', fmtMoney(B.receber), ['o que o cliente ainda vai <b>pagar</b>'], cor.fat)}
+  </div>
+
+  <div class="section-head" style="margin-top:22px;"><h2>5. Resultado previsto</h2></div>
+  <div class="grid-cards" style="margin-bottom:10px;">
+    ${caixa('1. Caixa hoje', fmtMoney(B.cx), ['contas, cheques e dinheiro'], '#3d4451')}
+    ${caixa('2. Caixa + a receber', fmtMoney(B.cxReceber), ['dinheiro de hoje + recebíveis'], '#3d4451')}
+    ${caixa('3. Saldo total', fmtMoney(B.saldo), [`caixa + a receber + estoque (${fmtMoney(B.estoqueSis + B.estoqueMan)}) + Dívida Carlos (${fmtMoney(B.carlos)})`], '#3d4451')}
+  </div>
+  ${B.indiretos===null ? `<div class="hint" style="margin-bottom:12px;">Preencha a <b>média de valor faturado por mês</b> e o <b>custo fixo mensal</b> (seção 3) para ver os custos indiretos e o lucro previsto.</div>` : `
+  <div class="grid-cards" style="margin-bottom:10px;">
+    ${caixa('Custo para finalizar (material)', fmtMoney(R.materialLiquido), ['seção 2, já com o crédito da sucata'], cor.mat)}
+    ${caixa('Custos indiretos', fmtMoney(B.indiretos), [`tempo de produção: ${fmtMoney(fixoPeriodo)} (${fmtNum(meses)} meses × ${fmtMoney(fixo)})`, `débitos: + ${fmtMoney(B.indDeb)}`, `créditos: − ${fmtMoney(B.indCred)}`], cor.tempo)}
+    ${caixa('Lucro previsto do período', fmtMoney(B.lucro), [`${fmtMoney(B.saldo)} − ${fmtMoney(R.materialLiquido)} − ${fmtMoney(B.indiretos)}`, `sem a Dívida Carlos: <b>${fmtMoney(B.lucroSemCarlos)}</b>`], B.lucro>=0 ? '#3f7d52' : '#a13c3c')}
+    ${caixa('Lucro por mês previsto', fmtMoney(B.lucroMes), [`lucro do período ÷ ${fmtNum(B.periodo)} meses`], B.lucro>=0 ? '#3f7d52' : '#a13c3c')}
+  </div>`}
+  <div class="form-card" style="max-width:360px;padding:10px 14px;margin-bottom:10px;">
+    <div class="form-row" style="margin-bottom:0;"><label>Período do lucro (meses)</label>
+      <input type="number" step="1" min="1" id="saude-periodo" value="${cfg.periodoMeses ?? ''}" placeholder="12"></div>
+    <div class="hint">Se ficar vazio, usa 12 meses.</div>
+  </div>
+
+  <div class="section-head" style="margin-top:22px;"><h2>6. Comparação mês a mês</h2></div>
+  <div class="form-card" style="padding:12px 14px;margin-bottom:10px;">
+    <div style="display:flex;gap:10px;align-items:flex-end;flex-wrap:wrap;">
+      <div class="form-row" style="margin-bottom:0;"><label>Mês do fechamento</label><input type="month" id="fech-mes" value="${esc(state.fechMes || todayISO().slice(0,7))}"></div>
+      <button id="fech-salvar" class="primary">Salvar fechamento de ${mesTxt(state.fechMes || todayISO().slice(0,7))}</button>
+    </div>
+    <div class="hint" style="margin-top:6px;">Grava os números de agora. Salvar de novo no mesmo mês atualiza o fechamento daquele mês.</div>
+  </div>
+  ${(()=>{
+    const cols = [
+      { k:'caixa', t:'Caixa hoje', bom:'up' }, { k:'cxReceber', t:'Caixa + a receber', bom:'up' }, { k:'saldo', t:'Saldo total', bom:'up' },
+      { k:'material', t:'Material para terminar', bom:'down' }, { k:'aFaturar', t:'Venda a faturar', bom:null },
+      { k:'lucro', t:'Lucro previsto', bom:'up' }, { k:'lucroMes', t:'Lucro por mês', bom:'up' }
+    ];
+    const agora = dadosFechamentoAtual();
+    const hist = [...state.saudeFech].sort((a,b)=>a.mes.localeCompare(b.mes));
+    const linhas = [{ rotulo:'Agora (não salvo)', d:agora, prev: hist.length ? hist[hist.length-1].dados : null, agora:true }]
+      .concat(hist.slice().reverse().map((x,i,arr)=>({ rotulo:mesTxt(x.mes), mes:x.mes, d:x.dados, prev: (hist.length-1-i-1)>=0 ? hist[hist.length-1-i-1].dados : null })));
+    const cel = (v, prev, bom)=>{
+      if(v===null || v===undefined) return '<span style="color:var(--ink-soft);">—</span>';
+      let dl = '';
+      if(prev && prev!==null && prev.v!==undefined){ /* nunca */ }
+      return fmtMoney(v);
+    };
+    const dif = (v, p, bom)=>{
+      if(v===null||v===undefined||p===null||p===undefined) return '';
+      const d = v - p; if(Math.abs(d)<0.005) return '';
+      const cor2 = bom===null ? 'var(--ink-soft)' : ((d>0)===(bom==='up') ? 'var(--green)' : '#a13c3c');
+      return `<div style="font-size:11px;color:${cor2};">${d>0?'▲':'▼'} ${fmtMoney(Math.abs(d))}</div>`;
+    };
+    return `<div class="table-wrap" style="overflow-x:auto;"><table>
+      <thead><tr><th>Mês</th>${cols.map(c=>`<th class="num">${c.t}</th>`).join('')}<th></th></tr></thead>
+      <tbody>${linhas.map(l=>`<tr ${l.agora?'style="background:#faf8f3;"':''}>
+        <td><b>${l.rotulo}</b></td>
+        ${cols.map(c=>`<td class="num">${cel(l.d[c.k])}${dif(l.d[c.k], l.prev ? l.prev[c.k] : null, c.bom)}</td>`).join('')}
+        <td>${l.mes ? `<button class="secondary small" data-fech-del="${l.mes}" title="Excluir fechamento">×</button>` : ''}</td></tr>`).join('')}
+      </tbody></table></div>
+      <div class="hint" style="margin-top:6px;">As setas comparam cada linha com o fechamento anterior. Verde = melhorou, vermelho = piorou (para o material, menos é melhor).${hist.length ? '' : ' Ainda não há fechamentos salvos.'}</div>`;
+  })()}
 
   ${R.linhas.length ? `
   <details style="margin-top:16px;"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-soft);">Ver obra por obra (${R.linhas.length})</summary>
@@ -3078,7 +3293,8 @@ function renderSaude(){
     <div class="hint" style="margin-top:8px;line-height:1.7;">
       <b>Valor de Venda a Faturar</b> = para cada obra com menos de 100% faturado, valor de venda × (100% − % já faturado). Obras com aditivo somam o pedido original e o aditivo.<br>
       <b>Material a gastar</b> = custo do sistema do alumínio, vidro e acessório, só do que ainda não tem o X de material marcado na aba Faturamento. O kg é o peso bruto do sistema; o vidro vem em m².<br><b>Sucata</b> = peso bruto − peso líquido do sistema. <b>Crédito</b> = sucata (kg) × valor da sucata (R$/kg), e ele abate o custo do alumínio.<br>
-      <b>Meses para terminar</b> = Valor de Venda a Faturar ÷ média de valor faturado por mês (número que você preenche). <b>Custo fixo até terminar</b> = meses × custo fixo mensal.
+      <b>Meses para terminar</b> = Valor de Venda a Faturar ÷ média de valor faturado por mês (número que você preenche). <b>Custo fixo até terminar</b> = meses × custo fixo mensal.<br>
+      <b>Saldo total</b> = caixa + a receber + estoque (sistema + manual) + Dívida Carlos. <b>Custos indiretos</b> = custo fixo até terminar + débitos − créditos. <b>Lucro previsto</b> = saldo total − material para finalizar − custos indiretos. <b>Lucro por mês</b> = lucro ÷ período (12 meses, se você não mudar).<br>
     </div>
   </details>`;
 }
@@ -3820,6 +4036,23 @@ function attachEvents(){
     const el = document.getElementById(id);
     if(el) el.addEventListener('change', ()=> salvarConfig(chave, el.value));
   });
+  const periodoEl = document.getElementById('saude-periodo');
+  if(periodoEl) periodoEl.addEventListener('change', ()=> salvarConfig('periodo_meses', periodoEl.value));
+  $root.querySelectorAll('[data-si-valor]').forEach(el=>{ el.addEventListener('change', ()=> atualizarSaudeItem(Number(el.getAttribute('data-si-valor')), 'valor', el.value)); });
+  $root.querySelectorAll('[data-si-nome]').forEach(el=>{ el.addEventListener('change', ()=> atualizarSaudeItem(Number(el.getAttribute('data-si-nome')), 'nome', el.value)); });
+  $root.querySelectorAll('[data-si-tipo]').forEach(el=>{ el.addEventListener('change', ()=> atualizarSaudeItem(Number(el.getAttribute('data-si-tipo')), 'tipo', el.value)); });
+  $root.querySelectorAll('[data-si-del]').forEach(el=>{ el.addEventListener('click', ()=> excluirSaudeItem(Number(el.getAttribute('data-si-del')))); });
+  $root.querySelectorAll('[data-si-add]').forEach(el=>{
+    const g = el.getAttribute('data-si-add');
+    el.addEventListener('click', ()=> adicionarSaudeItem(g));
+    const inp = document.getElementById('si-novo-'+g);
+    if(inp) inp.addEventListener('keydown', e=>{ if(e.key==='Enter'){ e.preventDefault(); adicionarSaudeItem(g); } });
+  });
+  const fechMesEl = document.getElementById('fech-mes');
+  if(fechMesEl) fechMesEl.addEventListener('change', e=>{ state.fechMes = e.target.value; render(); });
+  const fechSalvar = document.getElementById('fech-salvar');
+  if(fechSalvar) fechSalvar.addEventListener('click', salvarFechamento);
+  $root.querySelectorAll('[data-fech-del]').forEach(el=>{ el.addEventListener('click', ()=> excluirFechamento(el.getAttribute('data-fech-del'))); });
   const cMes = document.getElementById('centro-mes');
   if(cMes) cMes.addEventListener('change', e=>{ state.centroMes = e.target.value; render(); });
   $root.querySelectorAll('[data-centro-aba]').forEach(el=>{ el.addEventListener('click', ()=>{ state.centroAba = el.getAttribute('data-centro-aba'); render(); }); });
