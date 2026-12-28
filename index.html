@@ -369,6 +369,9 @@ let state = {
   equipes: [],
   cores: [],
   saudeItens: [],
+  fechMensal: {},
+  fmErro: null,
+  fmAno: '',
   saudeFech: [],
   saudeErro: null,
   fechMes: '',
@@ -543,7 +546,7 @@ async function fetchAll(table, mapper){
 }
 
 async function loadAll(){
-  const [p0,o,f,m,pe,ft,eq,cfg,cores,sItens,sFech] = await Promise.all([
+  const [p0,o,f,m,pe,ft,eq,cfg,cores,sItens,sFech,fmData] = await Promise.all([
     fetchAll('produtos', rowToProduto),
     fetchAll('obras', rowToObra),
     fetchAll('fornecedores', rowToFornecedor),
@@ -554,10 +557,11 @@ async function loadAll(){
     fetchConfig(),
     fetchCores(),
     fetchSaudeItens(),
-    fetchSaudeFech()
+    fetchSaudeFech(),
+    fetchFechMensal()
   ]);
   const p = p0.filter(x=>x.id!==ALU_OBRA_ID);
-  state.produtos = p; state.obras = o; state.fornecedores = f; state.movimentacoes = m; state.pedidos = pe; state.fat = ft; state.equipes = eq; state.config = cfg; state.cores = cores; state.saudeItens = sItens; state.saudeFech = sFech;
+  state.produtos = p; state.obras = o; state.fornecedores = f; state.movimentacoes = m; state.pedidos = pe; state.fat = ft; state.equipes = eq; state.config = cfg; state.cores = cores; state.saudeItens = sItens; state.saudeFech = sFech; state.fechMensal = fmData;
   state.precisaImportar = (p.length===0 && o.length===0);
   state.loaded = true;
   render();
@@ -1033,6 +1037,7 @@ function renderSidebar(){
   ];
   items.splice(4, 0, ['centros','Produção & Instalação','⚒']);
   if(souAdmin()) items.splice(items.findIndex(i=>i[0]==='faturamento')+1, 0, ['saude','Saúde financeira','♥']);
+  if(souAdmin()) items.splice(items.findIndex(i=>i[0]==='faturadas')+1, 0, ['fatmensal','Faturamento mensal','▦']);
   if(souAdmin()) items.push(['config','Configurações','⚙']);
   const OCULTAS_FAB = souFabrica() ? ['centros'] : [];
   items = items.filter(([id])=> !ABAS_TEMP_OCULTAS.includes(id) && !OCULTAS_FAB.includes(id));
@@ -1078,6 +1083,7 @@ function renderTopbar(){
     centros:['Produção & Instalação','Consumo de material por centro de custo e por equipe, mês a mês'],
     config:['Configurações','Equipes de instalação e revisão de lançamentos'],
     faturadas:['Obras faturadas','Fechamento de cada mês: Material, Produção e Instalação, kg e m²'],
+    fatmensal:['Faturamento mensal','Faturamento, custos por categoria e lucro de cada mês'],
     saude:['Saúde financeira','O que ainda falta faturar, o material que falta gastar e quanto tempo leva para terminar']
   };
   const [t,s] = titles[state.view] || ['',''];
@@ -1109,6 +1115,7 @@ function renderView(){
     case 'centros': return souFabrica() ? renderDashboard() : renderCentros();
     case 'config': return souAdmin() ? renderConfig() : renderDashboard();
     case 'saude': return souAdmin() ? renderSaude() : renderDashboard();
+    case 'fatmensal': return souAdmin() ? renderFatMensal() : renderDashboard();
     case 'faturadas': return (souFabrica()||souCompras()) ? renderDashboard() : renderObrasFaturadas();
     default: return '';
   }
@@ -2958,13 +2965,13 @@ async function excluirEquipe(id){
 
 /* ================= SAÚDE FINANCEIRA ================= */
 async function fetchConfig(){
-  const vazio = { custoFixo: null, mediaFaturada: null, precoSucata: null, periodoMeses: null };
+  const vazio = { custoFixo: null, mediaFaturada: null, precoSucata: null, periodoMeses: null, metas: {} };
   try{
     const { data, error } = await sbClient.from('configuracoes').select('*');
     if(error){ console.warn('configuracoes:', error.message); state.configErro = error.message; return vazio; }
     state.configErro = null;
     const g = k => { const r = data.find(x=>x.chave===k); return r && r.valor!==null ? Number(r.valor) : null; };
-    return { custoFixo: g('custo_fixo'), mediaFaturada: g('media_faturada'), precoSucata: g('preco_sucata'), periodoMeses: g('periodo_meses') };
+    return { custoFixo: g('custo_fixo'), mediaFaturada: g('media_faturada'), precoSucata: g('preco_sucata'), periodoMeses: g('periodo_meses'), metas: Object.fromEntries(['material','mo_producao','mo_instalacao','logistica','comissao','imposto','fixo','lucro'].map(c=>[c, g('meta_'+c)])) };
   }catch(e){ state.configErro = String(e.message||e); return vazio; }
 }
 async function salvarConfig(chave, texto){
@@ -3295,6 +3302,213 @@ function renderSaude(){
       <b>Material a gastar</b> = custo do sistema do alumínio, vidro e acessório, só do que ainda não tem o X de material marcado na aba Faturamento. O kg é o peso bruto do sistema; o vidro vem em m².<br><b>Sucata</b> = peso bruto − peso líquido do sistema. <b>Crédito</b> = sucata (kg) × valor da sucata (R$/kg), e ele abate o custo do alumínio.<br>
       <b>Meses para terminar</b> = Valor de Venda a Faturar ÷ média de valor faturado por mês (número que você preenche). <b>Custo fixo até terminar</b> = meses × custo fixo mensal.<br>
       <b>Saldo total</b> = caixa + a receber + estoque (sistema + manual) + Dívida Carlos. <b>Custos indiretos</b> = custo fixo até terminar + débitos − créditos. <b>Lucro previsto</b> = saldo total − material para finalizar − custos indiretos. <b>Lucro por mês</b> = lucro ÷ período (12 meses, se você não mudar).<br>
+    </div>
+  </details>`;
+}
+
+/* ================= FATURAMENTO MENSAL ================= */
+const FM_CATS = [
+  { col:'material',      t:'Material' },
+  { col:'mo_producao',   t:'MO produção' },
+  { col:'mo_instalacao', t:'MO instalação' },
+  { col:'logistica',     t:'Logística' },
+  { col:'comissao',      t:'Comissão' },
+  { col:'imposto',       t:'Imposto' },
+  { col:'fixo',          t:'Fixo' }
+];
+const FM_COLS = FM_CATS.map(c=>c.col).concat(['sucata','investimento']);
+async function fetchFechMensal(){
+  try{
+    const { data, error } = await sbClient.from('fechamento_mensal').select('*');
+    if(error){ state.fmErro = error.message; return {}; }
+    state.fmErro = null;
+    const n = x => (x===null||x===undefined) ? null : Number(x);
+    const o = {};
+    data.forEach(r=>{
+      const row = { mes:r.mes, fechado:!!r.fechado, mf:n(r.mf), kg:n(r.kg), m2:n(r.m2) };
+      FM_COLS.forEach(c=>{ row[c] = n(r[c]); });
+      o[r.mes] = row;
+    });
+    return o;
+  }catch(e){ state.fmErro = String(e.message||e); return {}; }
+}
+function mesDoMov(m){ const d = new Date(m.data); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }
+// Crédito de sucata que o sistema calcula pelos lançamentos de alumínio do mês (para comparar com a sucata vendida)
+function fmSucataSistema(mes){
+  let t = 0;
+  movAtivas().forEach(m=>{
+    if(m.tipo!=='Saída' && m.tipo!=='Devolução') return;
+    if((m.vertente||'acessorio')!=='aluminio') return;
+    if(mesDoMov(m)!==mes) return;
+    t += (m.tipo==='Devolução' ? -1 : 1) * creditoSucataMov(m);
+  });
+  return Math.round(t*100)/100;
+}
+function fmLinha(mes){
+  const row = state.fechMensal[mes] || {};
+  const live = fatResumoMes(mes);
+  const fechado = !!row.fechado;
+  const mf = fechado && row.mf!=null ? row.mf : live.valor;
+  const kg = fechado && row.kg!=null ? row.kg : live.kg;
+  const m2 = fechado && row.m2!=null ? row.m2 : live.m2vid;
+  const num = c => row[c] || 0;
+  const custo = FM_CATS.reduce((s,c)=> s + num(c.col), 0);
+  const temCusto = FM_CATS.some(c=> row[c.col]!=null);
+  const sucata = num('sucata'), inv = num('investimento');
+  const temBase = mf>0 || temCusto;
+  const lucro = temBase ? mf - custo + sucata : null;
+  const lucroApos = lucro!==null ? lucro - inv : null;
+  const pc = x => (mf>0 && x!==null) ? x/mf*100 : null;
+  return { mes, row, fechado, mf, kg, m2, custo, temCusto, sucata, inv, lucro, lucroApos, pc,
+    valMat: live.valMat, sucSis: fmSucataSistema(mes), temBase };
+}
+function fmFmtPct(x){ return x===null||x===undefined ? '—' : (Math.round(x*10)/10).toString().replace('.',',') + '%'; }
+function fmCorPct(pct, meta, tipo){
+  if(pct===null || meta===null || meta===undefined) return 'var(--ink-soft)';
+  const ruim = tipo==='lucro' ? pct < meta - 0.05 : pct > meta + 0.05;
+  return ruim ? '#a13c3c' : '#3f7d52';
+}
+function renderMantendoFoco(){
+  setTimeout(()=>{ const ae = document.activeElement; const aid = ae && ae.id; render(); if(aid){ const e2 = document.getElementById(aid); if(e2){ e2.focus(); if(e2.select) try{ e2.select(); }catch(_){} } } }, 0);
+}
+async function atualizarFechMensal(mes, col, texto){
+  if(!souAdmin()) return;
+  const v = numSaude(texto);
+  if((v!==null && isNaN(v)) || (v!==null && v<0)){ showToast('Número inválido.', 'error'); render(); return; }
+  const r = state.fechMensal[mes] || (state.fechMensal[mes] = { mes, fechado:false });
+  r[col] = v;
+  renderMantendoFoco();
+  state.saving = true; updateSaveIndicator();
+  const { error } = await sbClient.from('fechamento_mensal').upsert([{ mes, [col]: v }]);
+  state.saving = false; updateSaveIndicator();
+  if(error) showToast('Erro ao salvar: ' + error.message + ' (rode o SQL add_faturamento_mensal.sql)', 'error');
+}
+async function fecharMesFM(mes){
+  if(!souAdmin()) return;
+  const L = fmLinha(mes);
+  if(!confirm(`Fechar ${mesTxt(mes)}? O faturado (${fmtMoney(L.mf)}), o kg e o m² ficam congelados, e mudanças futuras nas obras não alteram este mês. Você pode reabrir depois.`)) return;
+  const patch = { mes, fechado:true, mf:L.mf, kg:L.kg, m2:L.m2 };
+  const r = state.fechMensal[mes] || (state.fechMensal[mes] = { mes });
+  Object.assign(r, patch);
+  render();
+  const { error } = await sbClient.from('fechamento_mensal').upsert([patch]);
+  if(error) showToast('Erro ao salvar: ' + error.message, 'error');
+}
+async function reabrirMesFM(mes){
+  if(!souAdmin()) return;
+  const r = state.fechMensal[mes]; if(!r) return;
+  r.fechado = false; render();
+  const { error } = await sbClient.from('fechamento_mensal').upsert([{ mes, fechado:false }]);
+  if(error) showToast('Erro ao salvar: ' + error.message, 'error');
+}
+async function salvarMetaFM(col, texto){
+  if(!souAdmin()) return;
+  const v = numSaude(texto);
+  if((v!==null && isNaN(v)) || (v!==null && v<0)){ showToast('Número inválido.', 'error'); render(); return; }
+  state.config = state.config || {}; state.config.metas = state.config.metas || {};
+  state.config.metas[col] = v;
+  renderMantendoFoco();
+  state.saving = true; updateSaveIndicator();
+  const { error } = await sbClient.from('configuracoes').upsert([{ chave:'meta_'+col, valor:v }]);
+  state.saving = false; updateSaveIndicator();
+  if(error) showToast('Erro ao salvar: ' + error.message, 'error');
+}
+function renderFatMensal(){
+  const ano = state.fmAno || String(new Date().getFullYear());
+  const metas = (state.config && state.config.metas) || {};
+  const linhas = [];
+  for(let i=1;i<=12;i++) linhas.push(fmLinha(`${ano}-${String(i).padStart(2,'0')}`));
+  const ativas = linhas.filter(l=>l.mf>0);
+  const soma = f => linhas.reduce((s,l)=> s + (f(l)||0), 0);
+  const T = { mf:soma(l=>l.mf), kg:soma(l=>l.kg), m2:soma(l=>l.m2), custo:soma(l=>l.custo), sucata:soma(l=>l.sucata), inv:soma(l=>l.inv),
+    lucro:soma(l=>l.lucro), lucroApos:soma(l=>l.lucroApos) };
+  FM_CATS.forEach(c=>{ T[c.col] = soma(l=>l.row[c.col]); });
+  const pcT = x => T.mf>0 ? x/T.mf*100 : null;
+  const media = fn => { const v = ativas.map(fn).filter(x=>x!==null); return v.length ? v.reduce((a,b)=>a+b,0)/v.length : null; };
+  const numStyle = 'width:92px;text-align:right;padding:4px 5px;font-size:12.5px;';
+  const celCusto = (l, col, tipoMeta) => {
+    const v = l.row[col];
+    const pct = (v!=null) ? l.pc(v) : null;
+    const meta = metas[col];
+    const acima = (tipoMeta && pct!==null && meta!=null && pct>meta+0.05) ? (pct-meta)/100*l.mf : 0;
+    return `<td class="num"><input type="number" step="0.01" min="0" id="fm-${l.mes}-${col}" data-fm="${l.mes}:${col}" value="${v ?? ''}" placeholder="—" style="${numStyle}">
+      <div style="font-size:11px;color:${fmCorPct(pct, meta, 'custo')};">${fmFmtPct(pct)}${acima>0 ? ` <span title="quanto passou da meta em R$">(+${fmtMoney(acima)})</span>` : ''}</div>
+      ${col==='material' && l.valMat>0 ? `<div style="font-size:10.5px;color:var(--ink-soft);" title="Material faturado no sistema neste mês">fat. sist.: ${fmtMoney(l.valMat)}</div>` : ''}</td>`;
+  };
+  return `
+  ${state.fmErro ? `<div class="hint" style="background:#f3dede;color:#a13c3c;padding:10px 12px;border-radius:3px;margin-bottom:14px;">
+    Para usar esta aba, rode o arquivo <b>add_faturamento_mensal.sql</b> no Supabase e recarregue a página (${esc(state.fmErro)}).</div>` : ''}
+  <div class="toolbar" style="margin-bottom:10px;gap:12px;">
+    <div style="font-weight:600;font-size:14px;">Ano</div>
+    <select id="fm-ano">${[2025,2026,2027,2028].map(a=>`<option value="${a}" ${String(a)===ano?'selected':''}>${a}</option>`).join('')}</select>
+    <div class="hint" style="margin:0;">Faturado, kg e m² vêm da aba Faturamento (produção). Os custos você preenche; quando o financeiro existir, eles passam a vir de lá.</div>
+  </div>
+
+  <div class="grid-cards" style="margin-bottom:12px;">
+    <div class="card" style="border-top:3px solid #3d6f8f;"><div class="k">Faturado em ${ano}</div><div class="v" style="font-size:20px;">${fmtMoney(T.mf)}</div><div class="foot">${fmtNum(T.kg)} kg · ${fmtNum(T.m2)} m² de vidro</div></div>
+    <div class="card" style="border-top:3px solid ${T.lucro>=0?'#3f7d52':'#a13c3c'};"><div class="k">Lucro em ${ano} (antes do investimento)</div><div class="v" style="font-size:20px;">${fmtMoney(T.lucro)}</div><div class="foot">${fmFmtPct(pcT(T.lucro))} do faturado</div></div>
+    <div class="card" style="border-top:3px solid #3f7d52;"><div class="k">Média anual de lucro (÷ 12)</div><div class="v" style="font-size:20px;">${fmtMoney(T.lucro/12)}</div><div class="foot">lucro do ano ÷ 12 meses · após investimento: <b>${fmtMoney(T.lucroApos/12)}</b></div></div>
+  </div>
+
+  <div class="table-wrap" style="overflow-x:auto;"><table style="min-width:1500px;">
+    <thead><tr>
+      <th>Mês</th><th class="num">Faturado</th><th class="num">Kg</th><th class="num">m² vidro</th>
+      ${FM_CATS.map(c=>`<th class="num">${c.t}</th>`).join('')}
+      <th class="num">Custo total</th><th class="num">Sucata (vendida)</th><th class="num">Lucro</th><th class="num">Investimento</th><th class="num">Lucro após invest.</th><th></th>
+    </tr>
+    <tr style="background:#faf8f3;">
+      <th style="font-weight:600;">Meta %</th><th></th><th></th><th></th>
+      ${FM_CATS.map(c=>`<th class="num"><input type="number" step="0.5" min="0" id="fm-meta-${c.col}" data-fm-meta="${c.col}" value="${metas[c.col] ?? ''}" placeholder="%" style="width:64px;text-align:right;padding:3px 4px;font-size:12px;"></th>`).join('')}
+      <th></th><th></th>
+      <th class="num"><input type="number" step="0.5" min="0" id="fm-meta-lucro" data-fm-meta="lucro" value="${metas.lucro ?? ''}" placeholder="%" style="width:64px;text-align:right;padding:3px 4px;font-size:12px;"></th>
+      <th></th><th></th><th></th>
+    </tr></thead>
+    <tbody>
+    ${linhas.map(l=>{
+      const lp = l.pc(l.lucro), la = l.pc(l.lucroApos);
+      const difSuc = (l.sucSis>0 || l.sucata>0) ? l.sucata - l.sucSis : 0;
+      return `<tr ${l.fechado ? '' : 'style="background:#fffdf7;"'}>
+        <td><b>${mesTxt(l.mes)}</b>${l.fechado ? ' <span class="badge neutral" style="font-size:9.5px;">fechado</span>' : (l.mf>0 ? ' <span class="badge ok" style="font-size:9.5px;">ao vivo</span>' : '')}</td>
+        <td class="num">${l.mf>0 ? `<b>${fmtMoney(l.mf)}</b>` : '<span style="color:var(--ink-soft);">—</span>'}</td>
+        <td class="num">${l.kg>0 ? fmtNum(l.kg) : '—'}</td><td class="num">${l.m2>0 ? fmtNum(l.m2) : '—'}</td>
+        ${FM_CATS.map(c=>celCusto(l, c.col, true)).join('')}
+        <td class="num">${l.temCusto ? `<b>${fmtMoney(l.custo)}</b><div style="font-size:11px;color:var(--ink-soft);">${fmFmtPct(l.pc(l.custo))}</div>` : '—'}</td>
+        <td class="num"><input type="number" step="0.01" min="0" id="fm-${l.mes}-sucata" data-fm="${l.mes}:sucata" value="${l.row.sucata ?? ''}" placeholder="—" style="${numStyle}">
+          ${l.sucSis>0 ? `<div style="font-size:10.5px;color:${Math.abs(difSuc)<1 ? '#3f7d52' : '#c8792a'};" title="Crédito de sucata calculado pelos lançamentos de alumínio do mês">sistema: ${fmtMoney(l.sucSis)}</div>` : ''}</td>
+        <td class="num">${l.lucro!==null ? `<b style="color:${l.lucro>=0?'#3f7d52':'#a13c3c'};">${fmtMoney(l.lucro)}</b><div style="font-size:11px;color:${fmCorPct(lp, metas.lucro, 'lucro')};">${fmFmtPct(lp)}</div>` : '—'}</td>
+        <td class="num"><input type="number" step="0.01" min="0" id="fm-${l.mes}-investimento" data-fm="${l.mes}:investimento" value="${l.row.investimento ?? ''}" placeholder="—" style="${numStyle}"></td>
+        <td class="num">${l.lucroApos!==null ? `<b style="color:${l.lucroApos>=0?'#3f7d52':'#a13c3c'};">${fmtMoney(l.lucroApos)}</b><div style="font-size:11px;color:var(--ink-soft);">${fmFmtPct(la)}</div>` : '—'}</td>
+        <td>${l.fechado ? `<button class="secondary small" data-fm-reabrir="${l.mes}">Reabrir</button>` : (l.mf>0 ? `<button class="secondary small" data-fm-fechar="${l.mes}">Fechar mês</button>` : '')}</td>
+      </tr>`; }).join('')}
+    </tbody>
+    <tfoot>
+      <tr style="background:#f3efe6;font-weight:600;">
+        <td>Total ${ano}</td><td class="num">${fmtMoney(T.mf)}</td><td class="num">${fmtNum(T.kg)}</td><td class="num">${fmtNum(T.m2)}</td>
+        ${FM_CATS.map(c=>`<td class="num">${fmtMoney(T[c.col])}<div style="font-size:11px;font-weight:400;color:${fmCorPct(pcT(T[c.col]), metas[c.col], 'custo')};">${fmFmtPct(pcT(T[c.col]))}</div></td>`).join('')}
+        <td class="num">${fmtMoney(T.custo)}<div style="font-size:11px;font-weight:400;">${fmFmtPct(pcT(T.custo))}</div></td>
+        <td class="num">${fmtMoney(T.sucata)}</td>
+        <td class="num">${fmtMoney(T.lucro)}<div style="font-size:11px;font-weight:400;color:${fmCorPct(pcT(T.lucro), metas.lucro, 'lucro')};">${fmFmtPct(pcT(T.lucro))}</div></td>
+        <td class="num">${fmtMoney(T.inv)}</td>
+        <td class="num">${fmtMoney(T.lucroApos)}<div style="font-size:11px;font-weight:400;">${fmFmtPct(pcT(T.lucroApos))}</div></td><td></td>
+      </tr>
+      <tr style="background:#faf8f3;">
+        <td>Média dos meses (%)</td><td></td><td></td><td></td>
+        ${FM_CATS.map(c=>{ const m = media(l=> l.row[c.col]!=null ? l.pc(l.row[c.col]) : null); return `<td class="num" style="color:${fmCorPct(m, metas[c.col], 'custo')};">${fmFmtPct(m)}</td>`; }).join('')}
+        <td class="num">${fmFmtPct(media(l=> l.temCusto ? l.pc(l.custo) : null))}</td><td></td>
+        <td class="num" style="color:${fmCorPct(media(l=>l.pc(l.lucro)), metas.lucro, 'lucro')};">${fmFmtPct(media(l=>l.pc(l.lucro)))}</td>
+        <td></td><td class="num">${fmFmtPct(media(l=>l.pc(l.lucroApos)))}</td><td></td>
+      </tr>
+    </tfoot>
+  </table></div>
+
+  <details style="margin:16px 0;"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-soft);">Como estes números são calculados</summary>
+    <div class="hint" style="margin-top:8px;line-height:1.7;">
+      <b>Faturado, kg e m² de vidro</b> = o que foi faturado no mês na aba Faturamento (material + produção + instalação; kg e m² são da produção). Meses "ao vivo" acompanham o sistema; ao <b>fechar</b> o mês, os três números ficam congelados.<br>
+      <b>Custos por categoria</b> = você preenche. Material = o que foi comprado no mês (financeiro). Embaixo do material aparece o material faturado no sistema, só para comparar.<br>
+      <b>%</b> de cada custo = custo ÷ faturado do mês. Com a <b>meta</b> preenchida, o % fica verde (dentro) ou vermelho (acima) e mostra em R$ quanto passou. Para o lucro é o contrário: vermelho se ficou abaixo da meta.<br>
+      <b>Custo total</b> = material + MO produção + MO instalação + logística + comissão + imposto + fixo. <b>Lucro</b> = faturado − custo total + sucata vendida. <b>Lucro após investimento</b> = lucro − investimento.<br>
+      <b>Sucata:</b> vale o valor que você digita (o que vendeu). Embaixo aparece o crédito de sucata que o sistema calcula pelos lançamentos de alumínio do mês, para você conferir se bate.<br>
+      <b>Média anual de lucro</b> = lucro do ano ÷ 12. <b>Média dos meses (%)</b> = média simples dos % dos meses com faturamento.
     </div>
   </details>`;
 }
@@ -4053,6 +4267,12 @@ function attachEvents(){
   const fechSalvar = document.getElementById('fech-salvar');
   if(fechSalvar) fechSalvar.addEventListener('click', salvarFechamento);
   $root.querySelectorAll('[data-fech-del]').forEach(el=>{ el.addEventListener('click', ()=> excluirFechamento(el.getAttribute('data-fech-del'))); });
+  const fmAno = document.getElementById('fm-ano');
+  if(fmAno) fmAno.addEventListener('change', e=>{ state.fmAno = e.target.value; render(); });
+  $root.querySelectorAll('[data-fm]').forEach(el=>{ el.addEventListener('change', ()=>{ const [mes,col] = el.getAttribute('data-fm').split(':'); atualizarFechMensal(mes, col, el.value); }); });
+  $root.querySelectorAll('[data-fm-meta]').forEach(el=>{ el.addEventListener('change', ()=> salvarMetaFM(el.getAttribute('data-fm-meta'), el.value)); });
+  $root.querySelectorAll('[data-fm-fechar]').forEach(el=>{ el.addEventListener('click', ()=> fecharMesFM(el.getAttribute('data-fm-fechar'))); });
+  $root.querySelectorAll('[data-fm-reabrir]').forEach(el=>{ el.addEventListener('click', ()=> reabrirMesFM(el.getAttribute('data-fm-reabrir'))); });
   const cMes = document.getElementById('centro-mes');
   if(cMes) cMes.addEventListener('change', e=>{ state.centroMes = e.target.value; render(); });
   $root.querySelectorAll('[data-centro-aba]').forEach(el=>{ el.addEventListener('click', ()=>{ state.centroAba = el.getAttribute('data-centro-aba'); render(); }); });
