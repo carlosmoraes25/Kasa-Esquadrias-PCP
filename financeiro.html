@@ -501,7 +501,7 @@ const gped=obraId=>S.gpeds.find(p=>p.obra_id===obraId)||{};
 const recsDe=fid=>S.recs.filter(r=>r.pedido_id===fid);
 const somaRec=(fid,st)=>recsDe(fid).filter(r=>!st||r.status===st).reduce((a,r)=>a+Number(r.valor),0);
 const fnum=v=>v==null||v===''?'':String(v).replace('.',',');
-function proximoNumero(ano){const n=S.numer.find(x=>x.ano===+ano);return ((n?n.ultimo:0)+1)+'-'+ano;}
+function proximoNumero(ano){const n=S.numer.find(x=>x.ano===+ano);return String((n?n.ultimo:0)+1).padStart(3,'0')+'-'+ano;}
 function aditivosDe(obraId){return S.fpeds.filter(f=>{const o=S.obras.find(x=>x.id===f.obra_id);return o&&o.aditivo_de===obraId;});}
 function resumoPed(f){
   const g=gped(f.obra_id),venda=Number(g.valor_venda)||0,custo=Number(g.cmvsis)||0;
