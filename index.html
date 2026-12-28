@@ -673,6 +673,7 @@ async function onSessionActive(session){
   const { data: perfil, error } = await sbClient.from('profiles').select('*').eq('id', session.user.id).single();
   if(error){ console.error(error); }
   state.perfil = perfil || { id: session.user.id, email: session.user.email, role: 'operador' };
+  if(state.perfil.role === 'financeiro'){ window.location.replace('financeiro.html'); return; }
   state.authView = 'app';
   await loadAll();
 }
@@ -1058,6 +1059,7 @@ function renderSidebar(){
       `).join('')}
     </div>
     <div class="sidebar-foot">
+      ${souAdmin()?`<a href="financeiro.html" style="color:#f4e3cc;display:block;margin-bottom:10px;font-weight:600;">⇄ Ir para o Financeiro</a>`:''}
       ${state.produtos.length} itens cadastrados<br>
       ${state.obras.length} obras · ${state.movimentacoes.filter(m=>!m.cancelado).length} movimentações
       ${souAdmin() ? `<div style="margin-top:8px;"><span id="reimportar-btn" style="cursor:pointer;text-decoration:underline;font-size:11px;color:var(--amber);">↻ Reimportar base inicial</span></div>` : ''}
