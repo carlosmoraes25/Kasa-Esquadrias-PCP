@@ -372,6 +372,7 @@ let state = {
   fechMensal: {},
   fmErro: null,
   fmAno: '',
+  medPeriodo: 'ano',
   saudeFech: [],
   saudeErro: null,
   fechMes: '',
@@ -1037,7 +1038,7 @@ function renderSidebar(){
   ];
   items.splice(4, 0, ['centros','Produção & Instalação','⚒']);
   if(souAdmin()) items.splice(items.findIndex(i=>i[0]==='faturamento')+1, 0, ['saude','Saúde financeira','♥']);
-  if(souAdmin()) items.splice(items.findIndex(i=>i[0]==='faturadas')+1, 0, ['fatmensal','Faturamento mensal','▦']);
+  if(souAdmin()) items.splice(items.findIndex(i=>i[0]==='faturadas')+1, 0, ['fatmensal','Faturamento mensal','▦'], ['medias','Médias','≈']);
   if(souAdmin()) items.push(['config','Configurações','⚙']);
   const OCULTAS_FAB = souFabrica() ? ['centros'] : [];
   items = items.filter(([id])=> !ABAS_TEMP_OCULTAS.includes(id) && !OCULTAS_FAB.includes(id));
@@ -1083,6 +1084,7 @@ function renderTopbar(){
     centros:['Produção & Instalação','Consumo de material por centro de custo e por equipe, mês a mês'],
     config:['Configurações','Equipes de instalação e revisão de lançamentos'],
     faturadas:['Obras faturadas','Fechamento de cada mês: Material, Produção e Instalação, kg e m²'],
+    medias:['Médias','Média mensal de cada custo, em R$ e em % do faturado'],
     fatmensal:['Faturamento mensal','Faturamento, custos por categoria e lucro de cada mês'],
     saude:['Saúde financeira','O que ainda falta faturar, o material que falta gastar e quanto tempo leva para terminar']
   };
@@ -1116,6 +1118,7 @@ function renderView(){
     case 'config': return souAdmin() ? renderConfig() : renderDashboard();
     case 'saude': return souAdmin() ? renderSaude() : renderDashboard();
     case 'fatmensal': return souAdmin() ? renderFatMensal() : renderDashboard();
+    case 'medias': return souAdmin() ? renderMedias() : renderDashboard();
     case 'faturadas': return (souFabrica()||souCompras()) ? renderDashboard() : renderObrasFaturadas();
     default: return '';
   }
@@ -3418,13 +3421,11 @@ function renderFatMensal(){
   const metas = (state.config && state.config.metas) || {};
   const linhas = [];
   for(let i=1;i<=12;i++) linhas.push(fmLinha(`${ano}-${String(i).padStart(2,'0')}`));
-  const ativas = linhas.filter(l=>l.mf>0);
   const soma = f => linhas.reduce((s,l)=> s + (f(l)||0), 0);
   const T = { mf:soma(l=>l.mf), kg:soma(l=>l.kg), m2:soma(l=>l.m2), custo:soma(l=>l.custo), sucata:soma(l=>l.sucata), inv:soma(l=>l.inv),
     lucro:soma(l=>l.lucro), lucroApos:soma(l=>l.lucroApos) };
   FM_CATS.forEach(c=>{ T[c.col] = soma(l=>l.row[c.col]); });
   const pcT = x => T.mf>0 ? x/T.mf*100 : null;
-  const media = fn => { const v = ativas.map(fn).filter(x=>x!==null); return v.length ? v.reduce((a,b)=>a+b,0)/v.length : null; };
   const numStyle = 'width:92px;text-align:right;padding:4px 5px;font-size:12.5px;';
   const celCusto = (l, col, tipoMeta) => {
     const v = l.row[col];
@@ -3491,13 +3492,6 @@ function renderFatMensal(){
         <td class="num">${fmtMoney(T.inv)}</td>
         <td class="num">${fmtMoney(T.lucroApos)}<div style="font-size:11px;font-weight:400;">${fmFmtPct(pcT(T.lucroApos))}</div></td><td></td>
       </tr>
-      <tr style="background:#faf8f3;">
-        <td>Média dos meses (%)</td><td></td><td></td><td></td>
-        ${FM_CATS.map(c=>{ const m = media(l=> l.row[c.col]!=null ? l.pc(l.row[c.col]) : null); return `<td class="num" style="color:${fmCorPct(m, metas[c.col], 'custo')};">${fmFmtPct(m)}</td>`; }).join('')}
-        <td class="num">${fmFmtPct(media(l=> l.temCusto ? l.pc(l.custo) : null))}</td><td></td>
-        <td class="num" style="color:${fmCorPct(media(l=>l.pc(l.lucro)), metas.lucro, 'lucro')};">${fmFmtPct(media(l=>l.pc(l.lucro)))}</td>
-        <td></td><td class="num">${fmFmtPct(media(l=>l.pc(l.lucroApos)))}</td><td></td>
-      </tr>
     </tfoot>
   </table></div>
 
@@ -3508,7 +3502,100 @@ function renderFatMensal(){
       <b>%</b> de cada custo = custo ÷ faturado do mês. Com a <b>meta</b> preenchida, o % fica verde (dentro) ou vermelho (acima) e mostra em R$ quanto passou. Para o lucro é o contrário: vermelho se ficou abaixo da meta.<br>
       <b>Custo total</b> = material + MO produção + MO instalação + logística + comissão + imposto + fixo. <b>Lucro</b> = faturado − custo total + sucata vendida. <b>Lucro após investimento</b> = lucro − investimento.<br>
       <b>Sucata:</b> vale o valor que você digita (o que vendeu). Embaixo aparece o crédito de sucata que o sistema calcula pelos lançamentos de alumínio do mês, para você conferir se bate.<br>
-      <b>Média anual de lucro</b> = lucro do ano ÷ 12. <b>Média dos meses (%)</b> = média simples dos % dos meses com faturamento.
+      <b>Média anual de lucro</b> = lucro do ano ÷ 12. As médias de cada custo estão na aba <b>Médias</b>.
+    </div>
+  </details>`;
+}
+
+/* ================= MÉDIAS ================= */
+function fmPP(x){ return x===null||x===undefined ? '—' : (x>0?'+':'') + (Math.round(x*10)/10).toString().replace('.',',') + ' pp'; }
+function renderMedias(){
+  const per = state.medPeriodo || 'ano';
+  const ano = state.fmAno || String(new Date().getFullYear());
+  const metas = (state.config && state.config.metas) || {};
+  const hoje = todayISO().slice(0,7);
+  let cand = [];
+  if(per==='ano'){ for(let i=1;i<=12;i++) cand.push(fmLinha(`${ano}-${String(i).padStart(2,'0')}`)); }
+  else { for(let y=2025;y<=Number(hoje.slice(0,4));y++) for(let m=1;m<=12;m++){ const mes = `${y}-${String(m).padStart(2,'0')}`; if(mes<=hoje) cand.push(fmLinha(mes)); } }
+  // só entram na média os meses com faturamento E com custos lançados
+  const completos = cand.filter(l=> l.mf>0 && l.temCusto);
+  const N = per==='u3' ? 3 : per==='u6' ? 6 : per==='u12' ? 12 : null;
+  const uso = N ? completos.slice(-N) : completos;
+  const ini = uso.length ? uso[0].mes : '';
+  const fora = cand.filter(l=> l.mf>0 && !l.temCusto && (per==='ano' || l.mes>=ini));
+  const n = uso.length;
+  const sumMf = uso.reduce((s,l)=>s+l.mf,0);
+  const avgMf = n ? sumMf/n : 0;
+  const defs = [
+    { t:'Faturado', get:l=>l.mf, tipo:'base' },
+    { t:'Kg (produção)', get:l=>l.kg, tipo:'qtd' },
+    { t:'m² de vidro', get:l=>l.m2, tipo:'qtd' }
+  ].concat(FM_CATS.map(c=>({ t:c.t, get:l=>l.row[c.col]||0, tipo:'custo', meta:metas[c.col] })))
+   .concat([
+    { t:'Custo total', get:l=>l.custo, tipo:'custo', forte:true },
+    { t:'Sucata vendida', get:l=>l.sucata, tipo:'val' },
+    { t:'Lucro', get:l=>l.lucro||0, tipo:'lucro', meta:metas.lucro, forte:true },
+    { t:'Investimento', get:l=>l.inv, tipo:'val' },
+    { t:'Lucro após investimento', get:l=>l.lucroApos||0, tipo:'val', forte:true }
+  ]);
+  const linhasHtml = defs.map(d=>{
+    if(!n) return '';
+    const vals = uso.map(d.get);
+    const soma = vals.reduce((a,b)=>a+b,0), avg = soma/n;
+    const isQtd = d.tipo==='qtd';
+    const fmt = v => isQtd ? fmtNum(v) : fmtMoney(v);
+    const pctW = (!isQtd && d.tipo!=='base' && sumMf>0) ? soma/sumMf*100 : null;
+    const simples = (!isQtd && d.tipo!=='base') ? uso.reduce((s,l)=> s + (l.mf>0 ? d.get(l)/l.mf*100 : 0), 0)/n : null;
+    let iMin=0, iMax=0; vals.forEach((v,i)=>{ if(v<vals[iMin]) iMin=i; if(v>vals[iMax]) iMax=i; });
+    let dif = '—';
+    if(pctW!==null && d.meta!=null){
+      const dp = pctW - d.meta, imp = dp/100*avgMf;
+      const ruim = d.tipo==='lucro' ? dp < -0.05 : dp > 0.05;
+      const cor = ruim ? '#a13c3c' : '#3f7d52';
+      const txt = d.tipo==='lucro' ? (dp<0 ? 'abaixo da meta' : 'dentro da meta') : (dp>0 ? 'acima da meta' : 'dentro da meta');
+      dif = `<span style="color:${cor};"><b>${fmPP(dp)}</b> · ${imp>=0?'+':'−'}${fmtMoney(Math.abs(imp))}/mês<div style="font-size:10.5px;">${txt}</div></span>`;
+    }
+    return `<tr ${d.forte ? 'style="background:#faf8f3;font-weight:600;"' : ''}>
+      <td>${d.t}</td>
+      <td class="num">${fmt(avg)}</td>
+      <td class="num">${pctW!==null ? `<b style="color:${fmCorPct(pctW, d.meta, d.tipo==='lucro'?'lucro':'custo')};">${fmFmtPct(pctW)}</b>` : '—'}</td>
+      <td class="num" style="color:var(--ink-soft);">${simples!==null ? fmFmtPct(simples) : '—'}</td>
+      <td class="num">${d.meta!=null ? fmFmtPct(d.meta) : '<span style="color:var(--ink-soft);">—</span>'}</td>
+      <td class="num">${dif}</td>
+      <td class="num" style="font-weight:400;">${fmt(vals[iMin])}<div style="font-size:10.5px;color:var(--ink-soft);">${mesTxt(uso[iMin].mes)}</div></td>
+      <td class="num" style="font-weight:400;">${fmt(vals[iMax])}<div style="font-size:10.5px;color:var(--ink-soft);">${mesTxt(uso[iMax].mes)}</div></td>
+    </tr>`;
+  }).join('');
+  const lucroSoma = uso.reduce((s,l)=>s+(l.lucro||0),0);
+  const lucroApos = uso.reduce((s,l)=>s+(l.lucroApos||0),0);
+  const pb = (v,l)=>`<option value="${v}" ${per===v?'selected':''}>${l}</option>`;
+  return `
+  ${state.fmErro ? `<div class="hint" style="background:#f3dede;color:#a13c3c;padding:10px 12px;border-radius:3px;margin-bottom:14px;">
+    Rode o arquivo <b>add_faturamento_mensal.sql</b> no Supabase e recarregue a página (${esc(state.fmErro)}).</div>` : ''}
+  <div class="toolbar" style="margin-bottom:10px;gap:12px;">
+    <div style="font-weight:600;font-size:14px;">Período</div>
+    <select id="med-periodo">${pb('ano','Ano todo')}${pb('u3','Últimos 3 meses')}${pb('u6','Últimos 6 meses')}${pb('u12','Últimos 12 meses')}</select>
+    ${per==='ano' ? `<select id="med-ano">${[2025,2026,2027,2028].map(a=>`<option value="${a}" ${String(a)===ano?'selected':''}>${a}</option>`).join('')}</select>` : ''}
+  </div>
+  ${n===0 ? `<div class="hint" style="padding:14px;">Ainda não há meses com faturamento e custos preenchidos neste período. Preencha os custos na aba <b>Faturamento mensal</b>.</div>` : `
+  <div class="grid-cards" style="margin-bottom:12px;">
+    <div class="card" style="border-top:3px solid #3d6f8f;"><div class="k">Meses considerados</div><div class="v" style="font-size:20px;">${n}</div><div class="foot">${uso.map(l=>mesTxt(l.mes)).join(', ')}</div></div>
+    <div class="card" style="border-top:3px solid #3d6f8f;"><div class="k">Faturamento médio por mês</div><div class="v" style="font-size:20px;">${fmtMoney(avgMf)}</div><div class="foot">soma ${fmtMoney(sumMf)} ÷ ${n} meses</div></div>
+    <div class="card" style="border-top:3px solid ${lucroSoma>=0?'#3f7d52':'#a13c3c'};"><div class="k">Lucro médio por mês</div><div class="v" style="font-size:20px;">${fmtMoney(lucroSoma/n)}</div><div class="foot">${fmFmtPct(sumMf>0 ? lucroSoma/sumMf*100 : null)} do faturado · após investimento: <b>${fmtMoney(lucroApos/n)}</b></div></div>
+    ${per==='ano' ? `<div class="card" style="border-top:3px solid #3f7d52;"><div class="k">Média anual de lucro (÷ 12)</div><div class="v" style="font-size:20px;">${fmtMoney(lucroSoma/12)}</div><div class="foot">lucro dos ${n} meses ÷ 12</div></div>` : ''}
+  </div>
+  ${fora.length ? `<div class="hint" style="margin-bottom:10px;">Fora da média (têm faturamento, mas ainda sem custos lançados): <b>${fora.map(l=>mesTxt(l.mes)).join(', ')}</b>.</div>` : ''}
+  <div class="table-wrap" style="overflow-x:auto;"><table style="min-width:980px;">
+    <thead><tr><th>Item</th><th class="num">Média por mês</th><th class="num">% do faturado (real)</th><th class="num">% média simples</th><th class="num">Meta %</th><th class="num">Diferença para a meta</th><th class="num">Mês mais baixo</th><th class="num">Mês mais alto</th></tr></thead>
+    <tbody>${linhasHtml}</tbody>
+  </table></div>`}
+  <details style="margin:16px 0;"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-soft);">Como estes números são calculados</summary>
+    <div class="hint" style="margin-top:8px;line-height:1.7;">
+      <b>Meses considerados</b> = meses do período que têm faturamento <b>e</b> custos lançados. Mês sem dados não entra na divisão.<br>
+      <b>Média por mês</b> = soma do período ÷ número de meses considerados.<br>
+      <b>% do faturado (real)</b> = soma do custo ÷ soma do faturado do período. É o % verdadeiro: mês grande pesa mais que mês pequeno. <b>% média simples</b> = média dos % de cada mês (todos pesam igual), só para comparar.<br>
+      <b>Diferença para a meta</b> = % real − meta, em pontos de % (pp). Em R$/mês = essa diferença × faturamento médio. Para custos, acima da meta é ruim; para o lucro, abaixo da meta é ruim.<br>
+      <b>Média anual de lucro (÷ 12)</b> = lucro dos meses considerados ÷ 12 (só no período "Ano todo").
     </div>
   </details>`;
 }
@@ -4267,6 +4354,10 @@ function attachEvents(){
   const fechSalvar = document.getElementById('fech-salvar');
   if(fechSalvar) fechSalvar.addEventListener('click', salvarFechamento);
   $root.querySelectorAll('[data-fech-del]').forEach(el=>{ el.addEventListener('click', ()=> excluirFechamento(el.getAttribute('data-fech-del'))); });
+  const medPer = document.getElementById('med-periodo');
+  if(medPer) medPer.addEventListener('change', e=>{ state.medPeriodo = e.target.value; render(); });
+  const medAno = document.getElementById('med-ano');
+  if(medAno) medAno.addEventListener('change', e=>{ state.fmAno = e.target.value; render(); });
   const fmAno = document.getElementById('fm-ano');
   if(fmAno) fmAno.addEventListener('change', e=>{ state.fmAno = e.target.value; render(); });
   $root.querySelectorAll('[data-fm]').forEach(el=>{ el.addEventListener('change', ()=>{ const [mes,col] = el.getAttribute('data-fm').split(':'); atualizarFechMensal(mes, col, el.value); }); });
