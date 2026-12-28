@@ -266,8 +266,9 @@ const SUPABASE_URL='https://raeenwpgpabnvwlinwms.supabase.co';
 const SUPABASE_ANON_KEY='sb_publishable_-dEJb-uOJOCLxMOiIRd-gw_yh7QQ69k';
 const $root=document.getElementById('root');
 const sb=window.supabase.createClient(SUPABASE_URL,SUPABASE_ANON_KEY);
-const S={auth:'loading',perfil:null,view:'pedidos',pedFiltro:'mes',fpeds:[],recs:[],numer:[],gpeds:[],mes:null,cats:[],contas:[],forns:[],obras:[],saidas:[],rateios:[],modal:null,toast:null,erro:'',busca:'',filtroCat:''};
+const S={ano:'2027',fech:{},socio:80,resumoErro:'',auth:'loading',perfil:null,view:'pedidos',pedFiltro:'mes',fpeds:[],recs:[],numer:[],gpeds:[],mes:null,cats:[],contas:[],forns:[],obras:[],saidas:[],rateios:[],modal:null,toast:null,erro:'',busca:'',filtroCat:''};
 const esc=s=>String(s==null?'':s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const fmtNum=v=>(Number(v)||0).toLocaleString('pt-BR',{maximumFractionDigits:2});
 const fmtMoney=v=>(Number(v)||0).toLocaleString('pt-BR',{style:'currency',currency:'BRL'});
 function num(s){ if(typeof s==='number')return s; s=String(s==null?'':s).trim().replace(/[R$\s]/g,''); if(!s)return 0; if(s.includes(',')) s=s.replace(/\./g,'').replace(',','.'); const n=parseFloat(s); return isNaN(n)?0:n; }
 const hojeISO=()=>{const d=new Date();return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
@@ -298,6 +299,13 @@ async function carregar(){
   for(const x of [fp,rc,nu,gp]) if(x.error&&!S.erro){ S.erro='Erro ao carregar pedidos: '+x.error.message+' — você rodou o arquivo add_financeiro_pedidos.sql no Supabase?'; break; }
   S.cats=c.data||[];S.contas=ct.data||[];S.forns=f.data||[];S.obras=o.data||[];S.saidas=s.data||[];S.rateios=r.data||[];
   S.fpeds=fp.data||[];S.recs=rc.data||[];S.numer=nu.data||[];S.gpeds=gp.data||[];
+  S.resumoErro='';
+  if(souAdmin()){
+    const [fm,cf]=await Promise.all([sb.from('fechamento_mensal').select('*'),sb.from('configuracoes').select('*').eq('chave','socio_carlos')]);
+    if(fm.error)S.resumoErro='Não consegui ler o fechamento mensal ('+fm.error.message+'). Rode o add_financeiro_resumo.sql.';
+    S.fech={};(fm.data||[]).forEach(r=>{S.fech[r.mes]=r;});
+    const sc=(cf.data||[])[0];S.socio=sc&&sc.valor!=null?Number(sc.valor):80;
+  }
 }
 async function entrar(session){
   const {data:p}=await sb.from('profiles').select('*').eq('id',session.user.id).single();
@@ -333,6 +341,7 @@ ${S.erro?`<div style="color:#a13c3c;font-size:12.5px;margin-bottom:10px;">${esc(
 
 function renderSidebar(){
   const it=[['pedidos','Pedidos'],['recebimentos','Recebimentos'],['saidas','Saídas'],['categorias','Categorias'],['contas','Contas'],['fornecedores','Fornecedores']];
+  if(souAdmin())it.unshift(['resumo','Resumo anual']);
   return `<aside class="sidebar"><div class="brand"><div class="brand-mark">KASA DA ESQUADRIA</div><div class="brand-name">Financeiro</div></div>
 <nav class="nav">${it.map(([k,l])=>`<div class="nav-item ${S.view===k?'active':''}" data-act="view" data-v="${k}">${l}</div>`).join('')}</nav>
 <div style="margin-top:auto;padding:14px 20px;border-top:1px solid #33383f;font-size:12px;color:#9aa0a6;">
@@ -696,14 +705,67 @@ ${vencidas.length?`<h4 style="margin:0 0 6px;color:#a13c3c;">Vencidas e não rec
 }
 /* ===================================================================== */
 
+
+/* =====================================================================
+   FASE 3 — RESUMO ANUAL (só administrador)
+   ===================================================================== */
+function tagDe(catId){const c=catPorId(catId);if(!c)return null;return c.tag||(c.pai_id?(catPorId(c.pai_id)||{}).tag:null)||null;}
+function resumoMes(mes){
+  const R={mat:0,vgv:0,cmv:0,mo:0,com:0,imp:0,ent:0,fixo:0,vari:0,inv:0,semTag:0,nVendas:0};
+  S.saidas.forEach(x=>{if(x.cancelada||x.competencia!==mes)return;const v=Number(x.valor);const t=tagDe(x.categoria_id);
+    if(t==='material')R.mat+=v;else if(t==='mo_producao'||t==='mo_instalacao')R.mo+=v;else if(t==='comissao')R.com+=v;else if(t==='imposto')R.imp+=v;else if(t==='logistica')R.ent+=v;
+    else if(t==='fixo')R.fixo+=v;else if(t==='variavel')R.vari+=v;else if(t==='investimento')R.inv+=v;else R.semTag+=v;});
+  S.fpeds.forEach(f=>{if(f.cancelado||f.data_venda.slice(0,7)!==mes)return;const g=gped(f.obra_id);R.vgv+=Number(g.valor_venda)||0;R.cmv+=Number(g.cmvsis)||0;R.nVendas++;});
+  const fm=S.fech[mes]||{};R.sucV=Number(fm.sucata)||0;R.sucKg=Number(fm.sucata_kg)||0;
+  R.custoBruto=R.mo+R.com+R.imp+R.ent+R.cmv;R.lucroBruto=R.vgv-R.custoBruto;R.pctBruto=R.vgv>0?R.lucroBruto/R.vgv*100:null;
+  R.desp=R.fixo+R.vari;R.liquido=R.lucroBruto-R.desp;R.pos=R.liquido-R.inv;R.pctLiq=R.vgv>0?R.pos/R.vgv*100:null;
+  const base=R.pos-R.sucV;R.socC=base*S.socio/100;R.socW=base*(100-S.socio)/100;
+  R.vazio=!R.vgv&&!R.mat&&!R.mo&&!R.com&&!R.imp&&!R.ent&&!R.fixo&&!R.vari&&!R.inv&&!R.sucV&&!R.semTag;
+  return R;
+}
+const pctTxt=x=>x==null?'—':x.toFixed(1).replace('.',',')+'%';
+function renderResumo(){
+  if(!souAdmin())return '<p>Sem acesso.</p>';
+  const meses=[];for(let i=1;i<=12;i++)meses.push(S.ano+'-'+String(i).padStart(2,'0'));
+  const L=meses.map(m=>({m,r:resumoMes(m)}));
+  const T={};['mat','vgv','cmv','mo','com','imp','ent','custoBruto','lucroBruto','fixo','vari','desp','liquido','inv','pos','sucV','sucKg','socC','socW','semTag'].forEach(k=>{T[k]=L.reduce((a,x)=>a+(x.r[k]||0),0);});
+  const num=(v)=>v?fmtMoney(v):'<span style="color:var(--ink-soft)">—</span>';
+  const cor=v=>v<0?'#a13c3c':'#3f7d52';
+  const card=(t,v,sub,c)=>`<div class="card" style="padding:10px 14px;min-width:170px;${c?'border-left:3px solid '+c+';':''}"><div style="font-size:11.5px;color:var(--ink-soft);">${t}</div><div style="font-weight:700;font-size:16px;">${v}</div>${sub?`<div style="font-size:11px;color:var(--ink-soft);">${sub}</div>`:''}</div>`;
+  const inp=(m,col,v)=>`<input data-suc="${m}:${col}" value="${v?String(v).replace('.',','):''}" placeholder="—" style="width:86px;text-align:right;padding:3px 5px;font-size:12.5px;">`;
+  return `${S.resumoErro?`<div style="color:#a13c3c;margin-bottom:10px;">${esc(S.resumoErro)}</div>`:''}
+<div style="display:flex;align-items:center;gap:14px;flex-wrap:wrap;margin-bottom:14px;"><strong>Ano</strong><select data-f="ano">${[2026,2027,2028,2029].map(a=>`<option ${String(a)===S.ano?'selected':''}>${a}</option>`).join('')}</select>
+<span style="margin-left:14px;font-size:13px;">Sócios: Carlos <input data-socio="1" value="${S.socio}" style="width:52px;text-align:right;padding:3px 5px;">% · Washington <strong>${(100-S.socio).toFixed(0).replace(/\.0+$/,'')}%</strong></span></div>
+<div style="display:flex;gap:10px;flex-wrap:wrap;margin-bottom:16px;">
+${card('VGV (vendas) '+S.ano,fmtMoney(T.vgv),T.vgv?'Custo do sistema '+fmtMoney(T.cmv):'')}
+${card('Lucro bruto',fmtMoney(T.lucroBruto),pctTxt(T.vgv>0?T.lucroBruto/T.vgv*100:null)+' do VGV',cor(T.lucroBruto))}
+${card('Lucro líquido',fmtMoney(T.liquido),pctTxt(T.vgv>0?T.liquido/T.vgv*100:null)+' do VGV',cor(T.liquido))}
+${card('Lucro após investimento',fmtMoney(T.pos),pctTxt(T.vgv>0?T.pos/T.vgv*100:null)+' do VGV',cor(T.pos))}
+${card('Carlos ('+S.socio+'%)',fmtMoney(T.socC),'sem a sucata, que fica de reserva')}
+${card('Washington ('+(100-S.socio)+'%)',fmtMoney(T.socW),'')}
+${card('Sucata (reserva)',fmtMoney(T.sucV),fmtNum(T.sucKg)+' kg')}</div>
+${T.semTag>0.005?`<div style="background:#fbf3e4;color:#8a5a14;padding:10px 12px;border-radius:3px;margin-bottom:12px;font-size:13px;">${fmtMoney(T.semTag)} em saídas de categorias sem coluna definida não entraram nas contas. Abra <strong>Categorias</strong> e escolha o campo “Entra em”.</div>`:''}
+<div style="overflow-x:auto;"><table class="tbl" style="min-width:2200px;font-size:12.5px;"><thead><tr><th>Mês</th><th style="text-align:right;" title="Só para visualizar: o custo usado é o do sistema (CMV)">Material comprado</th><th style="text-align:right;">VGV</th><th style="text-align:right;">M.O.</th><th style="text-align:right;">Comissões</th><th style="text-align:right;">Impostos</th><th style="text-align:right;">Entrega</th><th style="text-align:right;">CMV</th><th style="text-align:right;">Custo bruto</th><th style="text-align:right;">Lucro bruto</th><th style="text-align:right;">% bruto</th><th style="text-align:right;">Desp. fixas</th><th style="text-align:right;">Desp. variáveis</th><th style="text-align:right;">Lucro líquido</th><th style="text-align:right;">Investimento</th><th style="text-align:right;">Lucro pós invest.</th><th style="text-align:right;">% líquido</th><th style="text-align:right;">Sucata R$</th><th style="text-align:right;">Sucata kg</th><th style="text-align:right;">Carlos</th><th style="text-align:right;">Washington</th></tr></thead><tbody>
+${L.map(({m,r})=>`<tr style="${r.vazio?'opacity:.55;':''}"><td><strong>${mesTxt(m)}</strong></td><td style="text-align:right;color:var(--ink-soft);">${num(r.mat)}</td><td style="text-align:right;">${num(r.vgv)}</td><td style="text-align:right;">${num(r.mo)}</td><td style="text-align:right;">${num(r.com)}</td><td style="text-align:right;">${num(r.imp)}</td><td style="text-align:right;">${num(r.ent)}</td><td style="text-align:right;">${num(r.cmv)}</td><td style="text-align:right;">${num(r.custoBruto)}</td>
+<td style="text-align:right;font-weight:600;color:${r.vgv||r.custoBruto?cor(r.lucroBruto):'inherit'};">${r.vgv||r.custoBruto?fmtMoney(r.lucroBruto):'—'}</td><td style="text-align:right;">${pctTxt(r.pctBruto)}</td><td style="text-align:right;">${num(r.fixo)}</td><td style="text-align:right;">${num(r.vari)}</td>
+<td style="text-align:right;font-weight:600;color:${r.vazio?'inherit':cor(r.liquido)};">${r.vazio?'—':fmtMoney(r.liquido)}</td><td style="text-align:right;">${num(r.inv)}</td><td style="text-align:right;font-weight:600;color:${r.vazio?'inherit':cor(r.pos)};">${r.vazio?'—':fmtMoney(r.pos)}</td><td style="text-align:right;">${pctTxt(r.pctLiq)}</td>
+<td style="text-align:right;">${inp(m,'sucata',r.sucV)}</td><td style="text-align:right;">${inp(m,'sucata_kg',r.sucKg)}</td><td style="text-align:right;">${r.vazio?'—':fmtMoney(r.socC)}</td><td style="text-align:right;">${r.vazio?'—':fmtMoney(r.socW)}</td></tr>`).join('')}
+</tbody><tfoot><tr style="background:#f3efe6;font-weight:600;"><td>Total ${S.ano}</td><td style="text-align:right;">${fmtMoney(T.mat)}</td><td style="text-align:right;">${fmtMoney(T.vgv)}</td><td style="text-align:right;">${fmtMoney(T.mo)}</td><td style="text-align:right;">${fmtMoney(T.com)}</td><td style="text-align:right;">${fmtMoney(T.imp)}</td><td style="text-align:right;">${fmtMoney(T.ent)}</td><td style="text-align:right;">${fmtMoney(T.cmv)}</td><td style="text-align:right;">${fmtMoney(T.custoBruto)}</td><td style="text-align:right;">${fmtMoney(T.lucroBruto)}</td><td style="text-align:right;">${pctTxt(T.vgv>0?T.lucroBruto/T.vgv*100:null)}</td><td style="text-align:right;">${fmtMoney(T.fixo)}</td><td style="text-align:right;">${fmtMoney(T.vari)}</td><td style="text-align:right;">${fmtMoney(T.liquido)}</td><td style="text-align:right;">${fmtMoney(T.inv)}</td><td style="text-align:right;">${fmtMoney(T.pos)}</td><td style="text-align:right;">${pctTxt(T.vgv>0?T.pos/T.vgv*100:null)}</td><td style="text-align:right;">${fmtMoney(T.sucV)}</td><td style="text-align:right;">${fmtNum(T.sucKg)}</td><td style="text-align:right;">${fmtMoney(T.socC)}</td><td style="text-align:right;">${fmtMoney(T.socW)}</td></tr></tfoot></table></div>
+<details style="margin:16px 0;"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-soft);">Como estes números são calculados</summary><div style="font-size:12.5px;line-height:1.7;color:var(--ink-soft);margin-top:8px;">
+<b>VGV</b> e <b>CMV</b> = soma do valor de venda e do custo do sistema dos pedidos cadastrados no Financeiro, pelo <b>mês da venda</b>. <b>M.O., comissões, impostos, entrega, fixas, variáveis e investimento</b> = soma das saídas do mês de competência, pela coluna escolhida em cada categoria (“Entra em”). Saídas canceladas não entram.<br>
+<b>Custo bruto</b> = M.O. + comissões + impostos + entrega + CMV. <b>Lucro bruto</b> = VGV − custo bruto. <b>Lucro líquido</b> = lucro bruto − despesas fixas − variáveis. <b>Lucro pós investimento</b> = líquido − investimento. Os percentuais são sobre o VGV do mês; no total do ano, sobre o VGV do ano.<br>
+<b>Sócios</b> = (lucro pós investimento − sucata vendida) × percentual de cada um; a sucata fica de reserva. A sucata (valor e kg) você digita aqui, e o valor é o mesmo da aba Faturamento mensal do Gerenciamento.<br>
+<b>Material comprado</b> é só para visualizar (soma das saídas de material); a conta usa o custo do sistema.</div></details>`;
+}
+/* ===================================================================== */
 /* ---------- render geral ---------- */
-const TIT={pedidos:'Pedidos',recebimentos:'Recebimentos',saidas:'Saídas',categorias:'Categorias e subcategorias',contas:'Contas bancárias',fornecedores:'Fornecedores'};
+const TIT={resumo:'Resumo anual',pedidos:'Pedidos',recebimentos:'Recebimentos',saidas:'Saídas',categorias:'Categorias e subcategorias',contas:'Contas bancárias',fornecedores:'Fornecedores'};
 function render(){
   const foco=document.activeElement&&document.activeElement.getAttribute&&document.activeElement.getAttribute('data-f');
   if(S.auth==='loading'){$root.innerHTML='<div style="padding:40px;color:#6b6f66;">Carregando…</div>';return;}
   if(S.auth==='login'){$root.innerHTML=renderLogin();return;}
   if(S.auth==='semacesso'){$root.innerHTML='<div style="padding:40px;max-width:520px;">Seu usuário não tem acesso ao Financeiro. Peça ao administrador para liberar. <a href="#" data-act="sair">Sair</a></div>';return;}
-  const v={pedidos:renderPedidos,recebimentos:renderRecebimentos,saidas:renderSaidas,categorias:renderCategorias,contas:renderContas,fornecedores:renderForn}[S.view]();
+  const v={resumo:renderResumo,pedidos:renderPedidos,recebimentos:renderRecebimentos,saidas:renderSaidas,categorias:renderCategorias,contas:renderContas,fornecedores:renderForn}[S.view]();
   let mod='';if(S.modal){mod=S.modal.tipo==='saida'?modalSaida():S.modal.tipo==='cat'?modalCat():S.modal.tipo==='forn'?modalForn():S.modal.tipo==='conta'?modalConta():S.modal.tipo==='pedido'?modalPedido():S.modal.tipo==='pdet'?modalPedidoDet():S.modal.tipo==='parcela'?modalParcela():'';}
   $root.innerHTML=`${renderSidebar()}<div class="main"><div class="topbar"><h1 style="font-size:17px;margin:0;">${TIT[S.view]}</h1></div><div class="content">${v}</div></div>${mod}`;
   if(foco){const e=document.querySelector('[data-f="'+foco+'"]');if(e){e.focus();try{e.setSelectionRange(e.value.length,e.value.length);}catch(_){}}}
@@ -777,10 +839,16 @@ document.addEventListener('click',async ev=>{
   if(a==='editar-forn'){S.modal={tipo:'forn',forn:{...S.forns.find(f=>f.id===id)}};return render();}
   if(a==='salvar-forn')return salvarForn();
 });
-document.addEventListener('change',ev=>{
+document.addEventListener('change',async ev=>{
   const e=ev.target;
   if(e.dataset&&e.dataset.f==='filtroCat'){S.filtroCat=e.value;return render();}
   if(e.dataset&&e.dataset.f==='pedFiltro'){S.pedFiltro=e.value;return render();}
+  if(e.dataset&&e.dataset.f==='ano'){S.ano=e.value;return render();}
+  if(e.dataset&&e.dataset.socio){const v=num(e.value);if(v<0||v>100){toast('Informe de 0 a 100.','error');return render();}S.socio=v;render();
+    const {error}=await sb.from('configuracoes').upsert([{chave:'socio_carlos',valor:v}]);if(error)toast('Não salvou: '+error.message,'error');return;}
+  if(e.dataset&&e.dataset.suc){const [mes,col]=e.dataset.suc.split(':');const v=e.value.trim()===''?null:num(e.value);
+    const r=S.fech[mes]||(S.fech[mes]={mes});r[col]=v;render();
+    const {error}=await sb.from('fechamento_mensal').upsert([{mes,[col]:v}]);if(error)toast('Não salvou a sucata: '+error.message+' (rode o add_financeiro_resumo.sql)','error');return;}
   if(S.modal&&S.modal.tipo==='parcela'&&e.dataset.recalc){syncParc();return render();}
   if(S.modal&&S.modal.tipo==='pedido'){atualizaPed();}
   if(S.modal&&S.modal.tipo==='saida'&&(e.dataset.recalc||e.name==='destino')){

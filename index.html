@@ -547,7 +547,7 @@ async function fetchAll(table, mapper){
 }
 
 async function loadAll(){
-  const [p0,o,f,m,pe,ft,eq,cfg,cores,sItens,sFech,fmData] = await Promise.all([
+  const [p0,o,f,m,pe,ft,eq,cfg,cores,sItens,sFech,fmData,finC] = await Promise.all([
     fetchAll('produtos', rowToProduto),
     fetchAll('obras', rowToObra),
     fetchAll('fornecedores', rowToFornecedor),
@@ -559,10 +559,11 @@ async function loadAll(){
     fetchCores(),
     fetchSaudeItens(),
     fetchSaudeFech(),
-    fetchFechMensal()
+    fetchFechMensal(),
+    fetchFinCustos()
   ]);
   const p = p0.filter(x=>x.id!==ALU_OBRA_ID);
-  state.produtos = p; state.obras = o; state.fornecedores = f; state.movimentacoes = m; state.pedidos = pe; state.fat = ft; state.equipes = eq; state.config = cfg; state.cores = cores; state.saudeItens = sItens; state.saudeFech = sFech; state.fechMensal = fmData;
+  state.produtos = p; state.obras = o; state.fornecedores = f; state.movimentacoes = m; state.pedidos = pe; state.fat = ft; state.equipes = eq; state.config = cfg; state.cores = cores; state.saudeItens = sItens; state.saudeFech = sFech; state.fechMensal = fmData; state.finCustos = finC;
   state.precisaImportar = (p.length===0 && o.length===0);
   state.loaded = true;
   render();
@@ -2976,7 +2977,7 @@ async function fetchConfig(){
     if(error){ console.warn('configuracoes:', error.message); state.configErro = error.message; return vazio; }
     state.configErro = null;
     const g = k => { const r = data.find(x=>x.chave===k); return r && r.valor!==null ? Number(r.valor) : null; };
-    return { custoFixo: g('custo_fixo'), mediaFaturada: g('media_faturada'), precoSucata: g('preco_sucata'), periodoMeses: g('periodo_meses'), metas: Object.fromEntries(['material','mo_producao','mo_instalacao','logistica','comissao','imposto','fixo','lucro'].map(c=>[c, g('meta_'+c)])) };
+    return { custoFixo: g('custo_fixo'), mediaFaturada: g('media_faturada'), precoSucata: g('preco_sucata'), periodoMeses: g('periodo_meses'), metas: Object.fromEntries(['material','mo_producao','mo_instalacao','logistica','comissao','imposto','fixo','variavel','lucro'].map(c=>[c, g('meta_'+c)])) };
   }catch(e){ state.configErro = String(e.message||e); return vazio; }
 }
 async function salvarConfig(chave, texto){
@@ -3319,7 +3320,8 @@ const FM_CATS = [
   { col:'logistica',     t:'Logística' },
   { col:'comissao',      t:'Comissão' },
   { col:'imposto',       t:'Imposto' },
-  { col:'fixo',          t:'Fixo' }
+  { col:'fixo',          t:'Fixo' },
+  { col:'variavel',      t:'Variável' }
 ];
 const FM_COLS = FM_CATS.map(c=>c.col).concat(['sucata','investimento']);
 async function fetchFechMensal(){
@@ -3337,6 +3339,28 @@ async function fetchFechMensal(){
     return o;
   }catch(e){ state.fmErro = String(e.message||e); return {}; }
 }
+/* Custos do mês vindos do Financeiro (saídas por categoria). Só o admin lê; se as tabelas não existirem, ignora. */
+const FIN_TAG_COL = { material:'material', mo_producao:'mo_producao', mo_instalacao:'mo_instalacao', logistica:'logistica', comissao:'comissao', imposto:'imposto', fixo:'fixo', variavel:'variavel', investimento:'investimento' };
+async function fetchFinCustos(){
+  state.finErro = null;
+  if(!souAdmin()) return {};
+  try{
+    const pag = async (t) => { let all=[], de=0; for(;;){ const { data, error } = await sbClient.from(t).select('*').range(de, de+999); if(error) throw error; all = all.concat(data); if(data.length<1000) break; de += 1000; } return all; };
+    const [cats, saidas] = await Promise.all([ pag('fin_categorias'), pag('fin_saidas') ]);
+    const porId = {}; cats.forEach(c=>{ porId[c.id] = c; });
+    const tagDe = id => { const c = porId[id]; if(!c) return null; return c.tag || (c.pai_id && porId[c.pai_id] ? porId[c.pai_id].tag : null); };
+    const out = {};
+    saidas.forEach(s=>{
+      if(s.cancelada) return;
+      const col = FIN_TAG_COL[tagDe(s.categoria_id)];
+      const mes = s.competencia;
+      const o = out[mes] || (out[mes] = { n:0 });
+      o.n++;
+      if(col) o[col] = (o[col]||0) + Number(s.valor);
+    });
+    return out;
+  }catch(e){ state.finErro = String(e.message||e); return {}; }
+}
 function mesDoMov(m){ const d = new Date(m.data); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,'0')}`; }
 // Crédito de sucata que o sistema calcula pelos lançamentos de alumínio do mês (para comparar com a sucata vendida)
 function fmSucataSistema(mes){
@@ -3350,9 +3374,17 @@ function fmSucataSistema(mes){
   return Math.round(t*100)/100;
 }
 function fmLinha(mes){
-  const row = state.fechMensal[mes] || {};
+  let row = state.fechMensal[mes] || {};
   const live = fatResumoMes(mes);
   const fechado = !!row.fechado;
+  // mês aberto com saídas lançadas no Financeiro: os custos vêm de lá (e não são digitados aqui)
+  const fin = (!fechado && state.finCustos) ? state.finCustos[mes] : null;
+  const doFin = !!fin;
+  if(doFin){
+    row = Object.assign({}, row);
+    FM_CATS.forEach(c=>{ row[c.col] = fin[c.col] || 0; });
+    row.investimento = fin.investimento || 0;
+  }
   const mf = fechado && row.mf!=null ? row.mf : live.valor;
   const kg = fechado && row.kg!=null ? row.kg : live.kg;
   const m2 = fechado && row.m2!=null ? row.m2 : live.m2vid;
@@ -3364,7 +3396,7 @@ function fmLinha(mes){
   const lucro = temBase ? mf - custo + sucata : null;
   const lucroApos = lucro!==null ? lucro - inv : null;
   const pc = x => (mf>0 && x!==null) ? x/mf*100 : null;
-  return { mes, row, fechado, mf, kg, m2, custo, temCusto, sucata, inv, lucro, lucroApos, pc,
+  return { mes, row, fechado, doFin, mf, kg, m2, custo, temCusto, sucata, inv, lucro, lucroApos, pc,
     valMat: live.valMat, sucSis: fmSucataSistema(mes), temBase };
 }
 function fmFmtPct(x){ return x===null||x===undefined ? '—' : (Math.round(x*10)/10).toString().replace('.',',') + '%'; }
@@ -3393,6 +3425,7 @@ async function fecharMesFM(mes){
   const L = fmLinha(mes);
   if(!confirm(`Fechar ${mesTxt(mes)}? O faturado (${fmtMoney(L.mf)}), o kg e o m² ficam congelados, e mudanças futuras nas obras não alteram este mês. Você pode reabrir depois.`)) return;
   const patch = { mes, fechado:true, mf:L.mf, kg:L.kg, m2:L.m2 };
+  if(L.doFin){ FM_CATS.forEach(c=>{ patch[c.col] = L.row[c.col]; }); patch.investimento = L.row.investimento; }
   const r = state.fechMensal[mes] || (state.fechMensal[mes] = { mes });
   Object.assign(r, patch);
   render();
@@ -3434,17 +3467,19 @@ function renderFatMensal(){
     const pct = (v!=null) ? l.pc(v) : null;
     const meta = metas[col];
     const acima = (tipoMeta && pct!==null && meta!=null && pct>meta+0.05) ? (pct-meta)/100*l.mf : 0;
-    return `<td class="num"><input type="number" step="0.01" min="0" id="fm-${l.mes}-${col}" data-fm="${l.mes}:${col}" value="${v ?? ''}" placeholder="—" style="${numStyle}">
+    const campo = l.doFin ? `<div title="Vem do Financeiro (saídas do mês)" style="padding:4px 5px;font-size:12.5px;text-align:right;">${fmtMoney(v||0)}</div>` : `<input type="number" step="0.01" min="0" id="fm-${l.mes}-${col}" data-fm="${l.mes}:${col}" value="${v ?? ''}" placeholder="—" style="${numStyle}">`;
+    return `<td class="num">${campo}
       <div style="font-size:11px;color:${fmCorPct(pct, meta, 'custo')};">${fmFmtPct(pct)}${acima>0 ? ` <span title="quanto passou da meta em R$">(+${fmtMoney(acima)})</span>` : ''}</div>
       ${col==='material' && l.valMat>0 ? `<div style="font-size:10.5px;color:var(--ink-soft);" title="Material faturado no sistema neste mês">fat. sist.: ${fmtMoney(l.valMat)}</div>` : ''}</td>`;
   };
   return `
   ${state.fmErro ? `<div class="hint" style="background:#f3dede;color:#a13c3c;padding:10px 12px;border-radius:3px;margin-bottom:14px;">
     Para usar esta aba, rode o arquivo <b>add_faturamento_mensal.sql</b> no Supabase e recarregue a página (${esc(state.fmErro)}).</div>` : ''}
+  ${state.finErro ? `<div class="hint" style="background:#fbf3e4;color:#8a5a14;padding:10px 12px;border-radius:3px;margin-bottom:14px;">Não consegui ler as saídas do Financeiro (${esc(state.finErro)}). Os custos aparecem como estavam. Confira se rodou os SQLs do Financeiro.</div>` : ''}
   <div class="toolbar" style="margin-bottom:10px;gap:12px;">
     <div style="font-weight:600;font-size:14px;">Ano</div>
     <select id="fm-ano">${[2025,2026,2027,2028].map(a=>`<option value="${a}" ${String(a)===ano?'selected':''}>${a}</option>`).join('')}</select>
-    <div class="hint" style="margin:0;">Faturado, kg e m² vêm da aba Faturamento (produção). Os custos você preenche; quando o financeiro existir, eles passam a vir de lá.</div>
+    <div class="hint" style="margin:0;">Faturado, kg e m² vêm da aba Faturamento (produção). Nos meses com saídas lançadas no Financeiro, os custos vêm de lá sozinhos (selo “financeiro”); nos meses antigos você preenche à mão.</div>
   </div>
 
   <div class="grid-cards" style="margin-bottom:12px;">
@@ -3453,7 +3488,7 @@ function renderFatMensal(){
     <div class="card" style="border-top:3px solid #3f7d52;"><div class="k">Média anual de lucro (÷ 12)</div><div class="v" style="font-size:20px;">${fmtMoney(T.lucro/12)}</div><div class="foot">lucro do ano ÷ 12 meses · após investimento: <b>${fmtMoney(T.lucroApos/12)}</b></div></div>
   </div>
 
-  <div class="table-wrap" style="overflow-x:auto;"><table style="min-width:1500px;">
+  <div class="table-wrap" style="overflow-x:auto;"><table style="min-width:1650px;">
     <thead><tr>
       <th>Mês</th><th class="num">Faturado</th><th class="num">Kg</th><th class="num">m² vidro</th>
       ${FM_CATS.map(c=>`<th class="num">${c.t}</th>`).join('')}
@@ -3471,7 +3506,7 @@ function renderFatMensal(){
       const lp = l.pc(l.lucro), la = l.pc(l.lucroApos);
       const difSuc = (l.sucSis>0 || l.sucata>0) ? l.sucata - l.sucSis : 0;
       return `<tr ${l.fechado ? '' : 'style="background:#fffdf7;"'}>
-        <td><b>${mesTxt(l.mes)}</b>${l.fechado ? ' <span class="badge neutral" style="font-size:9.5px;">fechado</span>' : (l.mf>0 ? ' <span class="badge ok" style="font-size:9.5px;">ao vivo</span>' : '')}</td>
+        <td><b>${mesTxt(l.mes)}</b>${l.fechado ? ' <span class="badge neutral" style="font-size:9.5px;">fechado</span>' : (l.mf>0 ? ' <span class="badge ok" style="font-size:9.5px;">ao vivo</span>' : '')}${l.doFin ? ' <span class="badge warn" style="font-size:9.5px;" title="Custos deste mês vêm do Financeiro">financeiro</span>' : ''}</td>
         <td class="num">${l.mf>0 ? `<b>${fmtMoney(l.mf)}</b>` : '<span style="color:var(--ink-soft);">—</span>'}</td>
         <td class="num">${l.kg>0 ? fmtNum(l.kg) : '—'}</td><td class="num">${l.m2>0 ? fmtNum(l.m2) : '—'}</td>
         ${FM_CATS.map(c=>celCusto(l, c.col, true)).join('')}
@@ -3479,7 +3514,7 @@ function renderFatMensal(){
         <td class="num"><input type="number" step="0.01" min="0" id="fm-${l.mes}-sucata" data-fm="${l.mes}:sucata" value="${l.row.sucata ?? ''}" placeholder="—" style="${numStyle}">
           ${l.sucSis>0 ? `<div style="font-size:10.5px;color:${Math.abs(difSuc)<1 ? '#3f7d52' : '#c8792a'};" title="Crédito de sucata calculado pelos lançamentos de alumínio do mês">sistema: ${fmtMoney(l.sucSis)}</div>` : ''}</td>
         <td class="num">${l.lucro!==null ? `<b style="color:${l.lucro>=0?'#3f7d52':'#a13c3c'};">${fmtMoney(l.lucro)}</b><div style="font-size:11px;color:${fmCorPct(lp, metas.lucro, 'lucro')};">${fmFmtPct(lp)}</div>` : '—'}</td>
-        <td class="num"><input type="number" step="0.01" min="0" id="fm-${l.mes}-investimento" data-fm="${l.mes}:investimento" value="${l.row.investimento ?? ''}" placeholder="—" style="${numStyle}"></td>
+        <td class="num">${l.doFin ? `<div title="Vem do Financeiro (saídas do mês)" style="padding:4px 5px;font-size:12.5px;text-align:right;">${fmtMoney(l.row.investimento||0)}</div>` : `<input type="number" step="0.01" min="0" id="fm-${l.mes}-investimento" data-fm="${l.mes}:investimento" value="${l.row.investimento ?? ''}" placeholder="—" style="${numStyle}">`}</td>
         <td class="num">${l.lucroApos!==null ? `<b style="color:${l.lucroApos>=0?'#3f7d52':'#a13c3c'};">${fmtMoney(l.lucroApos)}</b><div style="font-size:11px;color:var(--ink-soft);">${fmFmtPct(la)}</div>` : '—'}</td>
         <td>${l.fechado ? `<button class="secondary small" data-fm-reabrir="${l.mes}">Reabrir</button>` : (l.mf>0 ? `<button class="secondary small" data-fm-fechar="${l.mes}">Fechar mês</button>` : '')}</td>
       </tr>`; }).join('')}
@@ -3500,9 +3535,9 @@ function renderFatMensal(){
   <details style="margin:16px 0;"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-soft);">Como estes números são calculados</summary>
     <div class="hint" style="margin-top:8px;line-height:1.7;">
       <b>Faturado, kg e m² de vidro</b> = o que foi faturado no mês na aba Faturamento (material + produção + instalação; kg e m² são da produção). Meses "ao vivo" acompanham o sistema; ao <b>fechar</b> o mês, os três números ficam congelados.<br>
-      <b>Custos por categoria</b> = você preenche. Material = o que foi comprado no mês (financeiro). Embaixo do material aparece o material faturado no sistema, só para comparar.<br>
+      <b>Custos por categoria</b> = nos meses com saídas no Financeiro, soma das saídas do mês por categoria (não editável aqui; para corrigir, ajuste a saída no Financeiro); nos meses antigos, você preenche. Ao <b>fechar</b> o mês, os custos também ficam congelados. Material = o que foi comprado no mês (financeiro). Embaixo do material aparece o material faturado no sistema, só para comparar.<br>
       <b>%</b> de cada custo = custo ÷ faturado do mês. Com a <b>meta</b> preenchida, o % fica verde (dentro) ou vermelho (acima) e mostra em R$ quanto passou. Para o lucro é o contrário: vermelho se ficou abaixo da meta.<br>
-      <b>Custo total</b> = material + MO produção + MO instalação + logística + comissão + imposto + fixo. <b>Lucro</b> = faturado − custo total + sucata vendida. <b>Lucro após investimento</b> = lucro − investimento.<br>
+      <b>Custo total</b> = material + MO produção + MO instalação + logística + comissão + imposto + fixo + variável. <b>Lucro</b> = faturado − custo total + sucata vendida. <b>Lucro após investimento</b> = lucro − investimento.<br>
       <b>Sucata:</b> vale o valor que você digita (o que vendeu). Embaixo aparece o crédito de sucata que o sistema calcula pelos lançamentos de alumínio do mês, para você conferir se bate.<br>
       <b>Média anual de lucro</b> = lucro do ano ÷ 12. As médias de cada custo estão na aba <b>Médias</b>.
     </div>
